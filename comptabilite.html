@@ -1007,7 +1007,7 @@
 
     <!-- MODALE 1 : Détail Complet des Calculs & Cotisations -->
     <div id="evol-manual-modal" class="fixed inset-0 bg-gray-900 bg-opacity-50 hidden items-center justify-center z-[85] px-4" onclick="if(event.target===this)closeEvolManualModal()">
-        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
             <div class="px-5 py-3.5 border-b border-gray-100 bg-gradient-to-r from-indigo-50/70 to-slate-50 flex items-start justify-between gap-3">
                 <div>
                     <h3 class="font-bold text-gray-800 text-sm sm:text-base"><i class="fa-solid fa-pen-to-square text-indigo-600 mr-1.5"></i>Saisie manuelle par année</h3>
@@ -1022,6 +1022,8 @@
                         <th class="text-center py-2 px-1 text-emerald-700">CA facturé</th>
                         <th class="text-center py-2 px-1 text-amber-700">Rém. nette + loyer</th>
                         <th class="text-center py-2 px-1 text-rose-700">Dépenses</th>
+                        <th class="text-center py-2 px-1 text-purple-700">H. projet</th>
+                        <th class="text-center py-2 px-1 text-slate-600">H. admin</th>
                     </tr></thead>
                     <tbody id="evol-manual-body"></tbody>
                 </table>
@@ -2686,20 +2688,26 @@
             const hByMonth = evolHoursByMonth();
             const hMonths = Object.keys(hByMonth).filter(m => m <= cur).sort();
             const hStats = document.getElementById('evol-hours-stats');
-            if (hMonths.length) {
-                const periods = buildYearPeriods(hMonths[0]);
-                const proj = periods.map(p => p.months.reduce((a, m) => a + ((hByMonth[m] || {}).proj || 0), 0));
-                const adm = periods.map(p => p.months.reduce((a, m) => a + ((hByMonth[m] || {}).admin || 0), 0));
-                const values = periods.map((p, i) => Math.round(proj[i] + adm[i]));
+            const manHp = evolManualFor('hp'), manHa = evolManualFor('ha');
+            const manHYears = [...new Set([...Object.keys(manHp), ...Object.keys(manHa)])];
+            if (hMonths.length || manHYears.length) {
+                const hFirst = hMonths[0] || cur;
+                const periods = buildYearPeriods(hFirst, manHYears);
+                const autoH = (p, k) => p.months[p.months.length - 1] < hFirst ? 0 : p.months.reduce((a, m) => a + ((hByMonth[m] || {})[k] || 0), 0);
+                const isManH = periods.map(p => manHp[p.key] !== undefined || manHa[p.key] !== undefined);
+                const proj = periods.map(p => manHp[p.key] !== undefined ? manHp[p.key] : autoH(p, 'proj'));
+                const adm = periods.map(p => manHa[p.key] !== undefined ? manHa[p.key] : autoH(p, 'admin'));
+                const gap = periods.map((p, i) => !isManH[i] && p.months[p.months.length - 1] < hFirst);
+                const values = periods.map((p, i) => gap[i] ? null : Math.round(proj[i] + adm[i]));
                 const r = drawEvolChart('evol-hours-chart', periods, values, {
                     unit: 'h', label: 'Heures',
                     parts: [
-                        { label: 'Heures projet', data: proj.map(Math.round), color: 'rgba(147, 51, 234, 0.8)' },
-                        { label: 'Heures admin', data: adm.map(Math.round), color: 'rgba(148, 163, 184, 0.8)' }
+                        { label: 'Heures projet', data: proj.map((v, i) => gap[i] ? null : Math.round(v)), color: isManH.map(x => x ? 'rgba(147, 51, 234, 0.35)' : 'rgba(147, 51, 234, 0.8)') },
+                        { label: 'Heures admin', data: adm.map((v, i) => gap[i] ? null : Math.round(v)), color: isManH.map(x => x ? 'rgba(148, 163, 184, 0.4)' : 'rgba(148, 163, 184, 0.8)') }
                     ],
-                    footer: i => [`Total : ${values[i].toLocaleString('fr-FR')} h`, values[i] ? `Part projet : ${Math.round(proj[i] / values[i] * 100)} %` : '']
+                    footer: i => values[i] === null ? [] : [`Total : ${values[i].toLocaleString('fr-FR')} h`, values[i] ? `Part projet : ${Math.round(proj[i] / values[i] * 100)} %` : '', ...(isManH[i] ? ['Saisie manuelle'] : [])]
                 });
-                const n = periods.length, tp = proj.reduce((a, b) => a + b, 0), ta = adm.reduce((a, b) => a + b, 0);
+                const n = gap.filter(g => !g).length || 1, tp = proj.reduce((a, b, i) => a + (gap[i] ? 0 : b), 0), ta = adm.reduce((a, b, i) => a + (gap[i] ? 0 : b), 0);
                 if (hStats && r) hStats.textContent = `Moyenne / an : projet ${Math.round(tp / n).toLocaleString('fr-FR')} h · admin ${Math.round(ta / n).toLocaleString('fr-FR')} h · total ${Math.round((tp + ta) / n).toLocaleString('fr-FR')} h`;
             } else if (hStats) hStats.textContent = 'Aucune heure saisie';
             renderEvolIndicators(hByMonth);
@@ -2808,25 +2816,41 @@
             const starts = [];
             Object.keys(monthFinancials).filter(k => /^\d{4}-\d{2}$/.test(k)).forEach(k => { const f = monthFinancials[k] || {}; if ((parseFloat(f.ca) || 0) > 0 || isRemSet(f)) starts.push(k); });
             Object.keys(hByMonth).forEach(k => starts.push(k));
-            const first = starts.filter(k => k <= lastDone).sort()[0];
-            if (!first) { table.innerHTML = '<tbody><tr><td class="p-4 text-center text-gray-400">Aucune donnée sur des mois terminés</td></tr></tbody>'; return; }
+            const manAll = getEvolManualAll()[evolExpMode] || {};
+            const manYears = Object.keys(manAll).filter(y => Object.keys(manAll[y] || {}).length);
+            const autoFirst = starts.filter(k => k <= lastDone).sort()[0];
+            if (!autoFirst && !manYears.length) { table.innerHTML = '<tbody><tr><td class="p-4 text-center text-gray-400">Aucune donnée sur des mois terminés</td></tr></tbody>'; return; }
+            const first = autoFirst || lastDone;
             const ttcFactor = e => getExpenseTTCFactor(e);
-            const calc = months => {
-                const k = months.length;
+            // Totaux d'une période ; les montants saisis à la main remplacent ceux de l'application pour l'année
+            const totals = (months, man) => {
                 let ca = 0, rem = 0, hTot = 0, hProj = 0;
                 months.forEach(m => {
                     const f = monthFinancials[m] || {};
                     ca += parseFloat(f.ca) || 0; rem += parseFloat(f.rem) || 0;
                     const h = hByMonth[m] || {}; hProj += h.proj || 0; hTot += (h.proj || 0) + (h.admin || 0);
                 });
-                const loyer = getPersoTotalForMonths('loyer', months);
+                let loyer = getPersoTotalForMonths('loyer', months);
                 const achats = detailedExpenses.filter(e => getExpenseKind(e) === 'properso').reduce((a, e) => a + getExpenseCostForMonths(e, months) * ttcFactor(e), 0);
-                return { k, rem: rem / k, loyer: loyer / k, achats: achats / k, eff: (rem + loyer + achats) / k, caH: hProj > 0 ? ca / hProj : 0, tauxEff: hTot > 0 ? (rem + loyer + achats) / hTot : 0 };
+                const num = v => v !== undefined && v !== null && v !== '' && !isNaN(parseFloat(v));
+                if (man) {
+                    if (num(man.ca)) ca = parseFloat(man.ca);
+                    if (num(man.rem)) { rem = parseFloat(man.rem); loyer = 0; }   // saisie = rém. nette + loyer
+                    const hAdm = hTot - hProj;
+                    if (num(man.hp)) hProj = parseFloat(man.hp);
+                    hTot = hProj + (num(man.ha) ? parseFloat(man.ha) : hAdm);
+                }
+                return { k: months.length, ca, rem, loyer, achats, hTot, hProj };
             };
-            const cols = buildYearPeriods(first).map(p => ({ label: p.label, months: p.months.filter(m => m >= first && m <= lastDone) })).filter(c => c.months.length);
-            const all = []; for (let m = first; m <= lastDone; m = ymAdd(m, 1)) all.push(m);
-            cols.forEach(c => { c.r = calc(c.months); c.sub = c.months.length < 12 ? `${c.months.length} mois` : ''; });
-            const avg = calc(all);
+            const derive = t => ({ k: t.k, rem: t.rem / t.k, loyer: t.loyer / t.k, achats: t.achats / t.k, eff: (t.rem + t.loyer + t.achats) / t.k, caH: t.hProj > 0 ? t.ca / t.hProj : 0, tauxEff: t.hTot > 0 ? (t.rem + t.loyer + t.achats) / t.hTot : 0 });
+            const cols = buildYearPeriods(first, manYears).map(p => {
+                const man = manAll[p.key] && Object.keys(manAll[p.key]).length ? manAll[p.key] : null;
+                return { label: p.label, man, months: p.months.filter(m => (man || m >= first) && m <= lastDone) };
+            }).filter(c => c.months.length);
+            cols.forEach(c => { c.t = totals(c.months, c.man); c.r = derive(c.t); c.sub = [c.months.length < 12 ? `${c.months.length} mois` : '', c.man ? 'saisie manuelle' : ''].filter(Boolean).join(' · '); });
+            const sumT = cols.reduce((a, c) => { ['k', 'ca', 'rem', 'loyer', 'achats', 'hTot', 'hProj'].forEach(x => a[x] += c.t[x]); return a; }, { k: 0, ca: 0, rem: 0, loyer: 0, achats: 0, hTot: 0, hProj: 0 });
+            const avg = derive(sumT);
+            const all = { length: sumT.k };
             const hasLoyer = cols.some(c => c.r.loyer > 0), hasAchats = cols.some(c => c.r.achats > 0);
             const eurM = v => v > 0 ? `${Math.round(v).toLocaleString('fr-FR')} €/m` : '<span class="text-gray-300">-</span>';
             const eurH = v => v > 0 ? `${Math.round(v).toLocaleString('fr-FR')} €/h` : '<span class="text-gray-300">-</span>';
@@ -2856,13 +2880,15 @@
             const remSet = months.some(m => isRemSet(monthFinancials[m]));
             const rem = months.reduce((a, m) => a + (parseFloat((monthFinancials[m] || {}).rem) || 0), 0) + getPersoTotalForMonths('loyer', months);
             const exp = getExpensesTotalForMonths(months);
-            return { ca: ca > 0 ? ca : null, rem: (remSet || rem > 0) ? rem : null, exp: exp > 0 ? exp : null };
+            const hm = evolHoursByMonth();
+            const hp = months.reduce((a, m) => a + ((hm[m] || {}).proj || 0), 0), ha = months.reduce((a, m) => a + ((hm[m] || {}).admin || 0), 0);
+            return { ca: ca > 0 ? ca : null, rem: (remSet || rem > 0) ? rem : null, exp: exp > 0 ? exp : null, hp: hp > 0 ? hp : null, ha: ha > 0 ? ha : null };
         }
         function evolManualYearsRange() {
             const d = new Date(), yEnd = evolExpMode === 'fiscal' ? d.getFullYear() - (d.getMonth() < 3 ? 1 : 0) : d.getFullYear();
             const man = getEvolManualAll()[evolExpMode] || {};
             let y0 = yEnd;
-            for (let y = yEnd; y >= yEnd - 30; y--) { const a = evolAutoYear(y); if (a.ca !== null || a.rem !== null || a.exp !== null) y0 = y; }
+            for (let y = yEnd; y >= yEnd - 30; y--) { const a = evolAutoYear(y); if (a.ca !== null || a.rem !== null || a.exp !== null || a.hp !== null || a.ha !== null) y0 = y; }
             Object.keys(man).forEach(y => { const n = parseInt(y, 10); if (n > 1990 && n < y0) y0 = n; });
             y0 -= evolManualExtraYears;
             const out = []; for (let y = yEnd; y >= y0; y--) out.push(y);
@@ -2877,13 +2903,13 @@
         function addEvolManualYear() { evolManualExtraYears++; renderEvolManualModal(); }
         function renderEvolManualModal() {
             const fiscal = evolExpMode === 'fiscal';
-            document.getElementById('evol-manual-sub').textContent = `${fiscal ? 'Par exercice (avril → mars)' : 'Par année civile'}. Laissez vide pour garder le montant calculé par l'application (indiqué en gris). Un montant saisi remplace le montant calculé pour cette année.`;
+            document.getElementById('evol-manual-sub').textContent = `${fiscal ? 'Par exercice (avril → mars)' : 'Par année civile'}. Laissez vide pour garder le montant calculé par l'application (indiqué en gris). Un montant saisi remplace le montant calculé pour cette année, dans les graphiques et les indicateurs.`;
             const man = getEvolManualAll()[evolExpMode] || {};
             const fmtIn = v => v === undefined || v === null || v === '' ? '' : String(v);
             document.getElementById('evol-manual-body').innerHTML = evolManualYearsRange().map(y => {
                 const a = evolAutoYear(y), m = man[y] || {};
-                const cell = k => `<td class="py-1.5 px-1"><input type="number" inputmode="decimal" step="100" min="0" value="${fmtIn(m[k])}" placeholder="${a[k] !== null ? 'auto : ' + Math.round(a[k]).toLocaleString('fr-FR') : '—'}" onchange="setEvolManual(${y}, '${k}', this.value)" class="w-full text-center bg-gray-50 border border-gray-200 focus:border-indigo-400 focus:bg-white rounded-lg px-2 py-1.5 text-xs font-semibold outline-none ${m[k] !== undefined && m[k] !== '' ? 'text-indigo-700 border-indigo-200 bg-indigo-50/50' : ''}"></td>`;
-                return `<tr class="border-t border-gray-100"><td class="py-1.5 pr-2 font-bold text-gray-700 whitespace-nowrap">${fiscal ? `${y}-${String(y + 1).slice(2)}` : y}</td>${cell('ca')}${cell('rem')}${cell('exp')}</tr>`;
+                const cell = (k, u) => `<td class="py-1.5 px-1"><input type="number" inputmode="decimal" step="${u === 'h' ? 1 : 100}" min="0" value="${fmtIn(m[k])}" placeholder="${a[k] !== null ? 'auto : ' + Math.round(a[k]).toLocaleString('fr-FR') + (u === 'h' ? ' h' : '') : '—'}" onchange="setEvolManual(${y}, '${k}', this.value)" class="w-full text-center bg-gray-50 border border-gray-200 focus:border-indigo-400 focus:bg-white rounded-lg px-2 py-1.5 text-xs font-semibold outline-none ${m[k] !== undefined && m[k] !== '' ? 'text-indigo-700 border-indigo-200 bg-indigo-50/50' : ''}"></td>`;
+                return `<tr class="border-t border-gray-100"><td class="py-1.5 pr-2 font-bold text-gray-700 whitespace-nowrap">${fiscal ? `${y}-${String(y + 1).slice(2)}` : y}</td>${cell('ca')}${cell('rem')}${cell('exp')}${cell('hp', 'h')}${cell('ha', 'h')}</tr>`;
             }).join('');
         }
         function setEvolManual(y, k, v) {
