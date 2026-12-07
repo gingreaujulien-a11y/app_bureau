@@ -37,9 +37,12 @@
         if (desktop) { var vp = document.querySelector('meta[name="viewport"]'); if (vp) vp.setAttribute('content', 'width=1280'); }
 
         var css = document.createElement('style');
-        css.textContent = '#pwa-ro-bar{position:fixed;left:8px;bottom:8px;z-index:2147483646;display:flex;align-items:center;gap:6px;background:#0f172a;color:#fff;font:600 11px system-ui,sans-serif;padding:6px 8px 6px 10px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.3);max-width:calc(100vw - 16px)}'
-            + '#pwa-ro-bar button{background:#334155;color:#fff;border:0;border-radius:999px;padding:4px 9px;font:700 11px system-ui,sans-serif;cursor:pointer}'
-            + '#pwa-ro-bar button.p{background:#6366f1}'
+        css.textContent = '#pwa-ro-bar{position:fixed;right:10px;bottom:10px;z-index:2147483646;display:flex;flex-direction:column;align-items:flex-end;gap:6px;font:600 11px system-ui,sans-serif;max-width:calc(100vw - 80px)}'
+            + '#pwa-ro-bar .pill{background:#0f172a;color:#fff;border:0;border-radius:999px;padding:6px 10px;font:700 11px system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.3);cursor:pointer;white-space:nowrap}'
+            + '#pwa-ro-bar .menu{display:none;flex-direction:column;align-items:stretch;gap:5px;background:#0f172a;color:#fff;padding:9px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.3)}'
+            + '#pwa-ro-bar.open .menu{display:flex}'
+            + '#pwa-ro-bar .menu button{background:#334155;color:#fff;border:0;border-radius:8px;padding:6px 10px;font:700 11px system-ui,sans-serif;cursor:pointer;text-align:left}'
+            + '#pwa-ro-bar .menu button.p{background:#6366f1}'
             + '#pwa-ro-load{position:fixed;inset:0;z-index:2147483647;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif}'
             + '#pwa-ro-load .c{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:22px;max-width:420px;box-shadow:0 10px 30px rgba(15,23,42,.08);color:#0f172a}'
             + '#pwa-ro-load h1{font-size:18px;font-weight:800;margin:0 0 8px}#pwa-ro-load p{font-size:13px;color:#475569;margin:0 0 10px;line-height:1.45}'
@@ -99,16 +102,22 @@
         function showBar(m) {
             var b = document.createElement('div'); b.id = 'pwa-ro-bar';
             var age = (Date.now() - new Date(m.at).getTime()) / 86400000;
-            var when = m.exact ? fmt(m.at) : fmt(m.at).split(' à ')[0];
-            b.innerHTML = '<span>🔒 Lecture seule · données du <b style="color:' + (age > 2 ? '#fda4af' : '#a7f3d0') + '">' + when + '</b></span>'
-                + '<button type="button" class="p" data-a="u">Mettre à jour</button>'
-                + '<button type="button" data-a="v">' + (desktop ? 'Vue mobile' : 'Vue PC') + '</button>';
+            var full = m.exact ? fmt(m.at) : fmt(m.at).split(' à ')[0];
+            var d = new Date(m.at), p = function (n) { return String(n).padStart(2, '0'); };
+            var col = age > 2 ? '#fda4af' : '#a7f3d0';
+            b.innerHTML = '<div class="menu"><div style="padding:0 2px 3px">🔒 Lecture seule<br><span style="opacity:.75">Données du </span><b style="color:' + col + '">' + full + '</b></div>'
+                + '<button type="button" class="p" data-a="u">↻ Mettre à jour</button>'
+                + '<button type="button" data-a="v">' + (desktop ? '📱 Vue mobile' : '🖥 Vue PC') + '</button></div>'
+                + '<button type="button" class="pill" data-a="t" title="Lecture seule">🔒 <span style="color:' + col + '">' + p(d.getDate()) + '/' + p(d.getMonth() + 1) + '</span></button>';
             document.body.appendChild(b);
             b.addEventListener('click', function (e) {
-                var a = e.target.getAttribute && e.target.getAttribute('data-a');
-                if (a === 'u') showLoader(true);
+                var t = e.target.closest ? e.target.closest('[data-a]') : e.target;
+                var a = t && t.getAttribute('data-a');
+                if (a === 't') b.classList.toggle('open');
+                if (a === 'u') { b.classList.remove('open'); showLoader(true); }
                 if (a === 'v') { oSet.call(localStorage, 'pwa_ro_desktop', desktop ? '0' : '1'); location.reload(); }
             });
+            document.addEventListener('pointerdown', function (e) { if (!b.contains(e.target)) b.classList.remove('open'); }, true);
         }
         function init() {
             if (window.top !== window.self || /[?&]embed=/.test(location.search)) return; // fenêtres intégrées : rien à afficher

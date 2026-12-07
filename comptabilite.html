@@ -37,9 +37,12 @@
         if (desktop) { var vp = document.querySelector('meta[name="viewport"]'); if (vp) vp.setAttribute('content', 'width=1280'); }
 
         var css = document.createElement('style');
-        css.textContent = '#pwa-ro-bar{position:fixed;left:8px;bottom:8px;z-index:2147483646;display:flex;align-items:center;gap:6px;background:#0f172a;color:#fff;font:600 11px system-ui,sans-serif;padding:6px 8px 6px 10px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.3);max-width:calc(100vw - 16px)}'
-            + '#pwa-ro-bar button{background:#334155;color:#fff;border:0;border-radius:999px;padding:4px 9px;font:700 11px system-ui,sans-serif;cursor:pointer}'
-            + '#pwa-ro-bar button.p{background:#6366f1}'
+        css.textContent = '#pwa-ro-bar{position:fixed;right:10px;bottom:10px;z-index:2147483646;display:flex;flex-direction:column;align-items:flex-end;gap:6px;font:600 11px system-ui,sans-serif;max-width:calc(100vw - 80px)}'
+            + '#pwa-ro-bar .pill{background:#0f172a;color:#fff;border:0;border-radius:999px;padding:6px 10px;font:700 11px system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.3);cursor:pointer;white-space:nowrap}'
+            + '#pwa-ro-bar .menu{display:none;flex-direction:column;align-items:stretch;gap:5px;background:#0f172a;color:#fff;padding:9px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.3)}'
+            + '#pwa-ro-bar.open .menu{display:flex}'
+            + '#pwa-ro-bar .menu button{background:#334155;color:#fff;border:0;border-radius:8px;padding:6px 10px;font:700 11px system-ui,sans-serif;cursor:pointer;text-align:left}'
+            + '#pwa-ro-bar .menu button.p{background:#6366f1}'
             + '#pwa-ro-load{position:fixed;inset:0;z-index:2147483647;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif}'
             + '#pwa-ro-load .c{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:22px;max-width:420px;box-shadow:0 10px 30px rgba(15,23,42,.08);color:#0f172a}'
             + '#pwa-ro-load h1{font-size:18px;font-weight:800;margin:0 0 8px}#pwa-ro-load p{font-size:13px;color:#475569;margin:0 0 10px;line-height:1.45}'
@@ -99,16 +102,22 @@
         function showBar(m) {
             var b = document.createElement('div'); b.id = 'pwa-ro-bar';
             var age = (Date.now() - new Date(m.at).getTime()) / 86400000;
-            var when = m.exact ? fmt(m.at) : fmt(m.at).split(' à ')[0];
-            b.innerHTML = '<span>🔒 Lecture seule · données du <b style="color:' + (age > 2 ? '#fda4af' : '#a7f3d0') + '">' + when + '</b></span>'
-                + '<button type="button" class="p" data-a="u">Mettre à jour</button>'
-                + '<button type="button" data-a="v">' + (desktop ? 'Vue mobile' : 'Vue PC') + '</button>';
+            var full = m.exact ? fmt(m.at) : fmt(m.at).split(' à ')[0];
+            var d = new Date(m.at), p = function (n) { return String(n).padStart(2, '0'); };
+            var col = age > 2 ? '#fda4af' : '#a7f3d0';
+            b.innerHTML = '<div class="menu"><div style="padding:0 2px 3px">🔒 Lecture seule<br><span style="opacity:.75">Données du </span><b style="color:' + col + '">' + full + '</b></div>'
+                + '<button type="button" class="p" data-a="u">↻ Mettre à jour</button>'
+                + '<button type="button" data-a="v">' + (desktop ? '📱 Vue mobile' : '🖥 Vue PC') + '</button></div>'
+                + '<button type="button" class="pill" data-a="t" title="Lecture seule">🔒 <span style="color:' + col + '">' + p(d.getDate()) + '/' + p(d.getMonth() + 1) + '</span></button>';
             document.body.appendChild(b);
             b.addEventListener('click', function (e) {
-                var a = e.target.getAttribute && e.target.getAttribute('data-a');
-                if (a === 'u') showLoader(true);
+                var t = e.target.closest ? e.target.closest('[data-a]') : e.target;
+                var a = t && t.getAttribute('data-a');
+                if (a === 't') b.classList.toggle('open');
+                if (a === 'u') { b.classList.remove('open'); showLoader(true); }
                 if (a === 'v') { oSet.call(localStorage, 'pwa_ro_desktop', desktop ? '0' : '1'); location.reload(); }
             });
+            document.addEventListener('pointerdown', function (e) { if (!b.contains(e.target)) b.classList.remove('open'); }, true);
         }
         function init() {
             if (window.top !== window.self || /[?&]embed=/.test(location.search)) return; // fenêtres intégrées : rien à afficher
@@ -943,12 +952,15 @@
                     <div class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-sm shadow-sm"><i class="fa-solid fa-chart-line"></i></div>
                     <div>
                         <h3 class="font-bold text-gray-800 text-sm sm:text-base">Évolution depuis le début</h3>
-                        <p class="text-[10px] text-gray-500">Une barre par année. La moyenne compte toutes les années, y compris les années incomplètes (début d'activité, année en cours).</p>
+                        <p class="text-[10px] text-gray-500">Une barre par année. La moyenne compte toutes les années, y compris les années incomplètes (début d'activité, année en cours). Barres claires : montants saisis manuellement.</p>
                     </div>
                 </div>
+                <div class="flex items-center gap-2 flex-wrap">
+                <button type="button" onclick="openEvolManualModal()" class="px-3 py-1.5 rounded-xl bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 text-xs font-bold shadow-sm" title="Saisir les montants des années non renseignées dans l'application"><i class="fa-solid fa-pen-to-square mr-1"></i>Saisie manuelle</button>
                 <div class="flex items-center gap-1 bg-gray-100 rounded-xl p-1 text-xs font-bold">
                     <button type="button" id="evol-exp-btn-fiscal" onclick="setEvolExpMode('fiscal')" class="px-3 py-1 rounded-lg">Exercice</button>
                     <button type="button" id="evol-exp-btn-calendar" onclick="setEvolExpMode('calendar')" class="px-3 py-1 rounded-lg">Année civile</button>
+                </div>
                 </div>
             </div>
             <div class="p-3 sm:p-4 space-y-5">
@@ -980,6 +992,33 @@
     </div>
 
     <!-- MODALE 1 : Détail Complet des Calculs & Cotisations -->
+    <div id="evol-manual-modal" class="fixed inset-0 bg-gray-900 bg-opacity-50 hidden items-center justify-center z-[85] px-4" onclick="if(event.target===this)closeEvolManualModal()">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-gray-100 bg-gradient-to-r from-indigo-50/70 to-slate-50 flex items-start justify-between gap-3">
+                <div>
+                    <h3 class="font-bold text-gray-800 text-sm sm:text-base"><i class="fa-solid fa-pen-to-square text-indigo-600 mr-1.5"></i>Saisie manuelle par année</h3>
+                    <p class="text-[11px] text-gray-500 mt-0.5" id="evol-manual-sub"></p>
+                </div>
+                <button type="button" onclick="closeEvolManualModal()" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="overflow-auto px-5 py-3">
+                <table class="w-full text-xs">
+                    <thead><tr class="text-[10px] uppercase tracking-wide text-gray-500">
+                        <th class="text-left py-2 pr-2">Année</th>
+                        <th class="text-center py-2 px-1 text-emerald-700">CA facturé</th>
+                        <th class="text-center py-2 px-1 text-amber-700">Rém. nette + loyer</th>
+                        <th class="text-center py-2 px-1 text-rose-700">Dépenses</th>
+                    </tr></thead>
+                    <tbody id="evol-manual-body"></tbody>
+                </table>
+                <button type="button" onclick="addEvolManualYear()" class="mt-3 text-xs font-bold text-indigo-700 hover:text-indigo-900"><i class="fa-solid fa-plus mr-1"></i>Ajouter une année antérieure</button>
+            </div>
+            <div class="px-5 py-3 border-t border-gray-100 flex justify-end">
+                <button type="button" onclick="closeEvolManualModal()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Fermer</button>
+            </div>
+        </div>
+    </div>
+
     <div id="calculation-details-modal" class="fixed inset-0 bg-gray-900 bg-opacity-50 hidden items-center justify-center z-[80] px-4">
         <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col">
             <div class="px-5 py-3.5 border-b border-gray-100 bg-gradient-to-r from-indigo-50 to-emerald-50 flex justify-between items-center">
@@ -2447,6 +2486,15 @@
         let evolGranularity = 'month', evolExpMode = 'fiscal';
         try { evolGranularity = localStorage.getItem(EVOL_GRAN_KEY) === 'quarter' ? 'quarter' : 'month'; evolExpMode = localStorage.getItem(EVOL_EXP_KEY) === 'calendar' ? 'calendar' : 'fiscal'; } catch (e) {}
         const evolCharts = {};
+        // Montants saisis à la main (années non renseignées dans l'application), séparés exercice / année civile
+        const EVOL_MANUAL_KEY = 'pwa_compta_evol_manual';
+        function getEvolManualAll() { try { const o = JSON.parse(localStorage.getItem(EVOL_MANUAL_KEY) || 'null'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } }
+        function evolManualFor(kind) {
+            const m = getEvolManualAll()[evolExpMode] || {}, out = {};
+            Object.keys(m).forEach(y => { const v = m[y] && m[y][kind]; if (v !== undefined && v !== null && v !== '' && !isNaN(parseFloat(v))) out[y] = parseFloat(v); });
+            return out;
+        }
+        let evolManualExtraYears = 0;
         function setEvolGranularity(g) { evolGranularity = g === 'quarter' ? 'quarter' : 'month'; try { localStorage.setItem(EVOL_GRAN_KEY, evolGranularity); } catch (e) {} renderEvolutionCharts(); }
         function setEvolExpMode(m) { evolExpMode = m === 'calendar' ? 'calendar' : 'fiscal'; try { localStorage.setItem(EVOL_EXP_KEY, evolExpMode); } catch (e) {} renderEvolutionCharts(); }
 
@@ -2572,9 +2620,10 @@
         }
 
         // Années (exercice ou civile) de l'année du premier mois jusqu'à l'année en cours
-        function buildYearPeriods(firstYM) {
+        function buildYearPeriods(firstYM, manualYears) {
             const fyOf = ym => evolExpMode === 'fiscal' ? parseInt(ym.slice(0, 4), 10) - (parseInt(ym.slice(5), 10) < 4 ? 1 : 0) : parseInt(ym.slice(0, 4), 10);
-            const y0 = fyOf(firstYM), yEnd = fyOf(nowYM());
+            const yEnd = fyOf(nowYM());
+            const y0 = Math.min(fyOf(firstYM), ...(manualYears || []).map(Number).filter(n => n > 1990 && n <= yEnd));
             const out = [];
             for (let y = y0; y <= yEnd; y++) {
                 const months = getMonthsForPeriod(y, evolExpMode);
@@ -2597,10 +2646,14 @@
             // --- CA facturé par année ---
             const caKeys = keys.filter(k => (parseFloat((monthFinancials[k] || {}).ca) || 0) > 0);
             const caStats = document.getElementById('evol-ca-stats');
-            if (caKeys.length) {
-                const periods = buildYearPeriods(caKeys[0]);
-                const values = periods.map(p => Math.round(p.months.reduce((a, m) => a + (parseFloat((monthFinancials[m] || {}).ca) || 0), 0)));
-                const r = drawEvolChart('evol-ca-chart', periods, values, { label: 'CA facturé', color: 'rgba(16, 185, 129, 0.85)', colorLight: 'rgba(16, 185, 129, 0.35)' });
+            const manCa = evolManualFor('ca');
+            if (caKeys.length || Object.keys(manCa).length) {
+                const first = caKeys[0] || cur;
+                const periods = buildYearPeriods(first, Object.keys(manCa));
+                const values = periods.map(p => manCa[p.key] !== undefined ? Math.round(manCa[p.key])
+                    : (!caKeys.length || p.months[p.months.length - 1] < first ? null : Math.round(p.months.reduce((a, m) => a + (parseFloat((monthFinancials[m] || {}).ca) || 0), 0))));
+                const isMan = periods.map(p => manCa[p.key] !== undefined);
+                const r = drawEvolChart('evol-ca-chart', periods, values, { label: 'CA facturé', color: isMan.map(x => x ? 'rgba(16, 185, 129, 0.35)' : 'rgba(16, 185, 129, 0.85)'), footer: i => isMan[i] ? ['Saisie manuelle'] : [] });
                 if (caStats && r) caStats.textContent = r.avg !== null ? `Moyenne : ${r100(r.avg)} / an (≈ ${r100(r.avg / 12)} / mois)` : '';
             } else if (caStats) caStats.textContent = 'Aucun CA facturé saisi';
 
@@ -2609,25 +2662,30 @@
             // loyer = total de l'année, moyenne / mois = loyer ÷ 12
             const remKeys = keys.filter(k => isRemSet(monthFinancials[k]));
             const remStats = document.getElementById('evol-rem-stats');
-            if (remKeys.length) {
-                const periods = buildYearPeriods(remKeys[0]);
+            const manRem = evolManualFor('rem');
+            if (remKeys.length || Object.keys(manRem).length) {
+                const firstR = remKeys[0] || cur;
+                const periods = buildYearPeriods(firstR, Object.keys(manRem));
                 const rows = periods.map(p => {
+                    if (manRem[p.key] !== undefined) return { rem: manRem[p.key], loyer: 0, nSet: 12, moyMois: manRem[p.key] / 12, man: true };
+                    if (!remKeys.length || p.months[p.months.length - 1] < firstR) return { rem: 0, loyer: 0, nSet: 0, moyMois: 0, empty: true };
                     const set = p.months.filter(m => isRemSet(monthFinancials[m]));
                     const rem = p.months.reduce((a, m) => a + (parseFloat((monthFinancials[m] || {}).rem) || 0), 0);
                     const loyer = getPersoTotalForMonths('loyer', p.months);
                     return { rem, loyer, nSet: set.length, moyMois: (set.length ? rem / set.length : 0) + loyer / 12 };
                 });
                 const hasLoyer = rows.some(r => r.loyer > 0);
-                const values = rows.map(r => (r.nSet || r.loyer > 0) ? Math.round(r.rem + r.loyer) : null);
+                const values = rows.map(r => !r.empty && (r.nSet || r.loyer > 0) ? Math.round(r.rem + r.loyer) : null);
                 const r50 = v => fmtEur(Math.round(v / 50) * 50);
                 const r = drawEvolChart('evol-rem-chart', periods, values, {
-                    label: 'Rémunération nette', color: 'rgba(245, 158, 11, 0.85)',
+                    label: 'Rémunération nette', color: rows.map(x => x.man ? 'rgba(245, 158, 11, 0.35)' : 'rgba(245, 158, 11, 0.85)'),
                     parts: hasLoyer ? [
-                        { label: 'Rémunération nette', data: rows.map(x => Math.round(x.rem)), color: 'rgba(245, 158, 11, 0.85)' },
+                        { label: 'Rémunération nette', data: rows.map((x, i) => values[i] === null ? null : Math.round(x.rem)), color: rows.map(x => x.man ? 'rgba(245, 158, 11, 0.35)' : 'rgba(245, 158, 11, 0.85)') },
                         { label: 'Loyer', data: rows.map(x => Math.round(x.loyer)), color: 'rgba(180, 83, 9, 0.75)' }
                     ] : null,
                     footer: i => {
                         const x = rows[i];
+                        if (x.man) return ['Saisie manuelle (rém. + loyer)', `Moyenne / mois : ${r50(x.moyMois)}`];
                         return [
                             ...(hasLoyer ? [`Rém. + loyer : ${fmtEur(x.rem + x.loyer)}`] : []),
                             `Moyenne / mois : ${r50(x.moyMois)} (${x.nSet}/12 mois saisis)`
@@ -2645,12 +2703,65 @@
             // --- Dépenses par année ---
             const expStats = document.getElementById('evol-exp-stats');
             const starts = detailedExpenses.map(e => getExpenseStartYM(e)).filter(Boolean).sort();
-            if (starts.length) {
-                const periods = buildYearPeriods(starts[0] < cur ? starts[0] : cur);
-                const values = periods.map(p => Math.round(getExpensesTotalForMonths(p.months)));
-                const r = drawEvolChart('evol-exp-chart', periods, values, { label: 'Dépenses', color: 'rgba(244, 63, 94, 0.8)', colorLight: 'rgba(244, 63, 94, 0.35)' });
+            const manExp = evolManualFor('exp');
+            if (starts.length || Object.keys(manExp).length) {
+                const firstE = starts.length ? (starts[0] < cur ? starts[0] : cur) : cur;
+                const periods = buildYearPeriods(firstE, Object.keys(manExp));
+                const values = periods.map(p => manExp[p.key] !== undefined ? Math.round(manExp[p.key])
+                    : (!starts.length || p.months[p.months.length - 1] < firstE ? null : Math.round(getExpensesTotalForMonths(p.months))));
+                const isManE = periods.map(p => manExp[p.key] !== undefined);
+                const r = drawEvolChart('evol-exp-chart', periods, values, { label: 'Dépenses', color: isManE.map(x => x ? 'rgba(244, 63, 94, 0.35)' : 'rgba(244, 63, 94, 0.8)'), footer: i => isManE[i] ? ['Saisie manuelle'] : [] });
                 if (expStats && r) expStats.textContent = r.avg !== null ? `Moyenne : ${r100(r.avg)} / an` : '';
             } else if (expStats) expStats.textContent = 'Aucune dépense saisie';
+        }
+
+        // ===================== SAISIE MANUELLE (ÉVOLUTION) =====================
+        function evolAutoYear(y) {
+            const months = getMonthsForPeriod(y, evolExpMode);
+            const ca = months.reduce((a, m) => a + (parseFloat((monthFinancials[m] || {}).ca) || 0), 0);
+            const remSet = months.some(m => isRemSet(monthFinancials[m]));
+            const rem = months.reduce((a, m) => a + (parseFloat((monthFinancials[m] || {}).rem) || 0), 0) + getPersoTotalForMonths('loyer', months);
+            const exp = getExpensesTotalForMonths(months);
+            return { ca: ca > 0 ? ca : null, rem: (remSet || rem > 0) ? rem : null, exp: exp > 0 ? exp : null };
+        }
+        function evolManualYearsRange() {
+            const d = new Date(), yEnd = evolExpMode === 'fiscal' ? d.getFullYear() - (d.getMonth() < 3 ? 1 : 0) : d.getFullYear();
+            const man = getEvolManualAll()[evolExpMode] || {};
+            let y0 = yEnd;
+            for (let y = yEnd; y >= yEnd - 30; y--) { const a = evolAutoYear(y); if (a.ca !== null || a.rem !== null || a.exp !== null) y0 = y; }
+            Object.keys(man).forEach(y => { const n = parseInt(y, 10); if (n > 1990 && n < y0) y0 = n; });
+            y0 -= evolManualExtraYears;
+            const out = []; for (let y = yEnd; y >= y0; y--) out.push(y);
+            return out;
+        }
+        function openEvolManualModal() {
+            evolManualExtraYears = 0;
+            renderEvolManualModal();
+            const m = document.getElementById('evol-manual-modal'); m.classList.remove('hidden'); m.classList.add('flex');
+        }
+        function closeEvolManualModal() { const m = document.getElementById('evol-manual-modal'); m.classList.add('hidden'); m.classList.remove('flex'); }
+        function addEvolManualYear() { evolManualExtraYears++; renderEvolManualModal(); }
+        function renderEvolManualModal() {
+            const fiscal = evolExpMode === 'fiscal';
+            document.getElementById('evol-manual-sub').textContent = `${fiscal ? 'Par exercice (avril → mars)' : 'Par année civile'}. Laissez vide pour garder le montant calculé par l'application (indiqué en gris). Un montant saisi remplace le montant calculé pour cette année.`;
+            const man = getEvolManualAll()[evolExpMode] || {};
+            const fmtIn = v => v === undefined || v === null || v === '' ? '' : String(v);
+            document.getElementById('evol-manual-body').innerHTML = evolManualYearsRange().map(y => {
+                const a = evolAutoYear(y), m = man[y] || {};
+                const cell = k => `<td class="py-1.5 px-1"><input type="number" inputmode="decimal" step="100" min="0" value="${fmtIn(m[k])}" placeholder="${a[k] !== null ? 'auto : ' + Math.round(a[k]).toLocaleString('fr-FR') : '—'}" onchange="setEvolManual(${y}, '${k}', this.value)" class="w-full text-center bg-gray-50 border border-gray-200 focus:border-indigo-400 focus:bg-white rounded-lg px-2 py-1.5 text-xs font-semibold outline-none ${m[k] !== undefined && m[k] !== '' ? 'text-indigo-700 border-indigo-200 bg-indigo-50/50' : ''}"></td>`;
+                return `<tr class="border-t border-gray-100"><td class="py-1.5 pr-2 font-bold text-gray-700 whitespace-nowrap">${fiscal ? `${y}-${String(y + 1).slice(2)}` : y}</td>${cell('ca')}${cell('rem')}${cell('exp')}</tr>`;
+            }).join('');
+        }
+        function setEvolManual(y, k, v) {
+            const all = getEvolManualAll();
+            const mode = all[evolExpMode] = all[evolExpMode] || {};
+            const row = mode[y] = mode[y] || {};
+            const n = parseFloat(String(v).replace(',', '.'));
+            if (String(v).trim() === '' || isNaN(n)) delete row[k]; else row[k] = Math.round(n);
+            if (!Object.keys(row).length) delete mode[y];
+            try { localStorage.setItem(EVOL_MANUAL_KEY, JSON.stringify(all)); } catch (e) {}
+            renderEvolManualModal();
+            renderEvolutionCharts();
         }
 
         // ===================== BLOC RÉMUNÉRATION =====================
