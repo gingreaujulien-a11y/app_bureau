@@ -1,0 +1,1788 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- ===== Mode consultation (téléphone, lecture seule) : actif uniquement sur *.github.io ou avec ?lecture=1 ===== -->
+    <script>
+    (function () {
+        var forced = /[?&]lecture=1/.test(location.search);
+        try { if (forced) sessionStorage.setItem('pwa_ro_forced', '1'); forced = forced || sessionStorage.getItem('pwa_ro_forced') === '1'; } catch (e) {}
+        if (!/\.github\.io$/i.test(location.hostname) && !forced) return;
+        window.PWA_READONLY = true;
+        var S = Storage.prototype, oSet = S.setItem, oGet = S.getItem, oRem = S.removeItem, oClr = S.clear;
+        var importing = false, lastGesture = 0, lastToast = 0;
+        // Réglages d'affichage (filtres, tris, onglets…) : autorisés. Tout le reste (données) : bloqué.
+        var UI_RE = /(_ui|_filters?|_sort|_view|_nav_|_selected|_selection|_tab|_collapsed|_mode|_granularity|_visible|_last_category|_show_|_stats_|_offset|_zoom|^pwa_ro_)/;
+        function allowed(k) { return importing || UI_RE.test(String(k)); }
+        function blocked() {
+            if (Date.now() - lastGesture > 3000 || Date.now() - lastToast < 2500) return;
+            lastToast = Date.now();
+            var t = document.createElement('div');
+            t.textContent = '🔒 Lecture seule : modification non enregistrée';
+            t.style.cssText = 'position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#be123c;color:#fff;font:700 13px system-ui,sans-serif;padding:9px 16px;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.25)';
+            (document.body || document.documentElement).appendChild(t);
+            setTimeout(function () { t.remove(); }, 2600);
+        }
+        S.setItem = function (k, v) { if (this === window.localStorage && !allowed(k)) { blocked(); return; } return oSet.apply(this, arguments); };
+        S.removeItem = function (k) { if (this === window.localStorage && !allowed(k)) { blocked(); return; } return oRem.apply(this, arguments); };
+        S.clear = function () { if (this === window.localStorage && !importing) { blocked(); return; } return oClr.apply(this, arguments); };
+        // Sauvegarde automatique et accès aux dossiers : coupés sur le téléphone
+        S.getItem = function (k) { if (this === window.localStorage && k === 'autobackup_settings') return '{"enabled":false}'; return oGet.apply(this, arguments); };
+        try { window.showDirectoryPicker = undefined; } catch (e) {}
+        ['pointerdown', 'keydown', 'change', 'input', 'drop'].forEach(function (ev) { window.addEventListener(ev, function () { lastGesture = Date.now(); }, true); });
+
+        // Vue « ordinateur » optionnelle (page entière, zoom avec deux doigts)
+        var desktop = oGet.call(localStorage, 'pwa_ro_desktop') === '1';
+        if (desktop) { var vp = document.querySelector('meta[name="viewport"]'); if (vp) vp.setAttribute('content', 'width=1280'); }
+
+        var css = document.createElement('style');
+        css.textContent = '#pwa-ro-bar{position:fixed;left:8px;bottom:8px;z-index:2147483646;display:flex;align-items:center;gap:6px;background:#0f172a;color:#fff;font:600 11px system-ui,sans-serif;padding:6px 8px 6px 10px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.3);max-width:calc(100vw - 16px)}'
+            + '#pwa-ro-bar button{background:#334155;color:#fff;border:0;border-radius:999px;padding:4px 9px;font:700 11px system-ui,sans-serif;cursor:pointer}'
+            + '#pwa-ro-bar button.p{background:#6366f1}'
+            + '#pwa-ro-load{position:fixed;inset:0;z-index:2147483647;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif}'
+            + '#pwa-ro-load .c{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:22px;max-width:420px;box-shadow:0 10px 30px rgba(15,23,42,.08);color:#0f172a}'
+            + '#pwa-ro-load h1{font-size:18px;font-weight:800;margin:0 0 8px}#pwa-ro-load p{font-size:13px;color:#475569;margin:0 0 10px;line-height:1.45}'
+            + '#pwa-ro-load label{display:block;text-align:center;background:#6366f1;color:#fff;font-weight:800;font-size:14px;padding:12px;border-radius:12px;cursor:pointer;margin-top:14px}'
+            + '#pwa-ro-load .err{color:#be123c;font-weight:700;font-size:12px;margin-top:10px}'
+            /* Boutons d'écriture masqués (sauvegarde, import, suppression, glisser-déposer) */
+            + 'button:has(> i.fa-floppy-disk),button:has(> i.fa-file-import),button:has(> i.fa-trash),button:has(> i.fa-trash-can),button:has(> i.fa-trash-alt),#autobackup-status-line,#autobackup-banner,#fp-bulk{display:none!important}';
+        document.documentElement.appendChild(css);
+
+        function fmt(iso) {
+            var d = new Date(iso); if (isNaN(d)) return '?';
+            var p = function (n) { return String(n).padStart(2, '0'); };
+            return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' à ' + p(d.getHours()) + 'h' + p(d.getMinutes());
+        }
+        function meta() { try { return JSON.parse(oGet.call(localStorage, 'pwa_ro_meta') || 'null'); } catch (e) { return null; } }
+
+        function importFile(file, errEl) {
+            var r = new FileReader();
+            r.onload = function () {
+                var data;
+                try { data = JSON.parse(r.result); } catch (e) { errEl.textContent = 'Ce fichier n\'est pas une sauvegarde valide (.json).'; return; }
+                if (data && data.data && typeof data.data === 'object' && !Array.isArray(data.data) && !data.pwa_task_manager_data) data = data.data;
+                if (!data || typeof data !== 'object' || !Object.keys(data).some(function (k) { return /^pwa_/.test(k); })) { errEl.textContent = 'Ce fichier ne contient pas de données de l\'application. Choisissez un fichier sauvegarde_AAAA.MM.JJ.json.'; return; }
+                var at = data.__export_at;
+                if (!at) { var m = /(\d{4})\.(\d{2})\.(\d{2})/.exec(file.name); at = m ? new Date(+m[1], +m[2] - 1, +m[3], 12).toISOString() : new Date(file.lastModified || Date.now()).toISOString(); }
+                var keepDesktop = oGet.call(localStorage, 'pwa_ro_desktop');
+                importing = true;
+                try {
+                    oClr.call(localStorage);
+                    Object.keys(data).forEach(function (k) {
+                        if (/^autobackup_|^__/.test(k)) return;
+                        var v = data[k];
+                        oSet.call(localStorage, k, typeof v === 'string' ? v : JSON.stringify(v));
+                    });
+                    oSet.call(localStorage, 'pwa_ro_meta', JSON.stringify({ at: at, exact: !!data.__export_at, file: file.name, loaded: new Date().toISOString() }));
+                    if (keepDesktop) oSet.call(localStorage, 'pwa_ro_desktop', keepDesktop);
+                } catch (e) { importing = false; errEl.textContent = 'Erreur de chargement : ' + e.message; return; }
+                location.reload();
+            };
+            r.onerror = function () { errEl.textContent = 'Lecture du fichier impossible.'; };
+            r.readAsText(file);
+        }
+        function showLoader(canClose) {
+            var old = document.getElementById('pwa-ro-load'); if (old) old.remove();
+            var w = document.createElement('div'); w.id = 'pwa-ro-load';
+            w.innerHTML = '<div class="c"><h1>📱 Consultation en lecture seule</h1>'
+                + '<p>Chargez la dernière sauvegarde de l\'ordinateur. Les données restent sur ce téléphone et ne sont jamais renvoyées vers l\'ordinateur.</p>'
+                + '<p>Dans le sélecteur : <b>☰ → Drive</b> → dossier <b>sauvegarde</b> → fichier <b>sauvegarde_AAAA.MM.JJ.json</b> le plus récent.</p>'
+                + '<label>Choisir la sauvegarde<input type="file" style="display:none"></label>'
+                + (canClose ? '<p style="text-align:center;margin-top:12px"><a href="#" data-x style="color:#6366f1;font-weight:700;font-size:13px">Annuler</a></p>' : '')
+                + '<div class="err"></div></div>';
+            document.body.appendChild(w);
+            var err = w.querySelector('.err');
+            w.querySelector('input').addEventListener('change', function (e) { var f = e.target.files && e.target.files[0]; if (f) importFile(f, err); });
+            var x = w.querySelector('[data-x]'); if (x) x.addEventListener('click', function (e) { e.preventDefault(); w.remove(); });
+        }
+        function showBar(m) {
+            var b = document.createElement('div'); b.id = 'pwa-ro-bar';
+            var age = (Date.now() - new Date(m.at).getTime()) / 86400000;
+            var when = m.exact ? fmt(m.at) : fmt(m.at).split(' à ')[0];
+            b.innerHTML = '<span>🔒 Lecture seule · données du <b style="color:' + (age > 2 ? '#fda4af' : '#a7f3d0') + '">' + when + '</b></span>'
+                + '<button type="button" class="p" data-a="u">Mettre à jour</button>'
+                + '<button type="button" data-a="v">' + (desktop ? 'Vue mobile' : 'Vue PC') + '</button>';
+            document.body.appendChild(b);
+            b.addEventListener('click', function (e) {
+                var a = e.target.getAttribute && e.target.getAttribute('data-a');
+                if (a === 'u') showLoader(true);
+                if (a === 'v') { oSet.call(localStorage, 'pwa_ro_desktop', desktop ? '0' : '1'); location.reload(); }
+            });
+        }
+        function init() {
+            if (window.top !== window.self || /[?&]embed=/.test(location.search)) return; // fenêtres intégrées : rien à afficher
+            var m = meta();
+            if (!m) showLoader(false); else showBar(m);
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+    })();
+    </script>
+    <title>Données Mensuelles - Historique Complet</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body { background-color: #f8fafc; font-family: 'Inter', sans-serif; }
+        ::-webkit-scrollbar { width: 8px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+        input[type="number"]::-webkit-inner-spin-button,
+        input[type="number"]::-webkit-outer-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        input[type="number"] {
+            -moz-appearance: textfield;
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col text-gray-800 overflow-hidden">
+
+    <!-- En-tête principal Desktop -->
+    <header class="bg-white shadow-sm px-4 sm:px-6 py-3 flex justify-between items-center z-20 relative border-b border-gray-200 flex-shrink-0">
+        <div class="flex items-center gap-3">
+            <div class="bg-amber-500 text-white p-2 rounded-lg shadow-sm">
+                <i class="fa-solid fa-coins text-base sm:text-lg"></i>
+            </div>
+            <div>
+                <h1 class="text-base sm:text-xl font-bold text-gray-800">Données Mensuelles</h1>
+                <p class="text-[10px] text-gray-400 font-medium hidden sm:block">Historique complet depuis création (Avril 2021) • CA, Rémunération & Congés</p>
+            </div>
+        </div>
+        
+        <!-- Navigation centrale Desktop -->
+        <nav class="hidden xl:flex items-center gap-0.5 absolute left-1/2 transform -translate-x-1/2" aria-label="Navigation principale">
+            <a href="index.html" title="Accueil" aria-label="Accueil" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-house text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Accueil</span></a>
+            <a href="timetracker.html" title="Saisie des heures" aria-label="Saisie des heures" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-stopwatch text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Saisie</span></a>
+            <a href="recap.html" title="Récap" aria-label="Récap" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-pie text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Récap</span></a>
+            <a href="comptabilite.html" title="Compta" aria-label="Compta" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calculator text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Compta</span></a>
+            <a href="projet.html" title="Fiche projet" aria-label="Fiche projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-folder-open text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Projet</span></a>
+            <a href="app.html" title="Tâches" aria-label="Tâches" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-list-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Tâches</span></a>
+            <a href="suivi.html" title="Suivi projet" aria-label="Suivi projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-clipboard-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Suivi</span></a>
+            <a href="gantt.html" title="Planning" aria-label="Planning" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-gantt text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Planning</span></a>
+            <a href="semainier.html" title="Semainier" aria-label="Semainier" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calendar-days text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Semaine</span></a>
+            <a href="donnees_mois.html" title="Données mois" aria-label="Données mois" aria-current="page" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 bg-emerald-600 text-white shadow-sm"><i class="fa-solid fa-coins text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Mois</span></a>
+            <a href="details.html" title="Détails" aria-label="Détails" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-table-list text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Détails</span></a>
+        </nav>
+        
+        <div class="flex items-center gap-2">
+            <a href="recap.html" class="px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5">
+                <i class="fa-solid fa-chart-pie"></i>
+                <span class="hidden sm:inline">Voir dans le Récap</span>
+            </a>
+        </div>
+    </header>
+
+    <!-- Barre de Navigation Mobile Permanente -->
+    <nav class="xl:hidden bg-white border-b border-gray-200 px-3 py-1.5 flex items-center gap-0.5 overflow-x-auto whitespace-nowrap z-30 shadow-sm scrollbar-hide flex-shrink-0" aria-label="Navigation principale">
+        <a href="index.html" title="Accueil" aria-label="Accueil" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-house text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Accueil</span></a>
+        <a href="timetracker.html" title="Saisie des heures" aria-label="Saisie des heures" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-stopwatch text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Saisie</span></a>
+        <a href="recap.html" title="Récap" aria-label="Récap" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-pie text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Récap</span></a>
+        <a href="comptabilite.html" title="Compta" aria-label="Compta" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calculator text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Compta</span></a>
+        <a href="projet.html" title="Fiche projet" aria-label="Fiche projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-folder-open text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Projet</span></a>
+        <a href="app.html" title="Tâches" aria-label="Tâches" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-list-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Tâches</span></a>
+        <a href="suivi.html" title="Suivi projet" aria-label="Suivi projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-clipboard-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Suivi</span></a>
+        <a href="gantt.html" title="Planning" aria-label="Planning" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-gantt text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Planning</span></a>
+        <a href="semainier.html" title="Semainier" aria-label="Semainier" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calendar-days text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Semaine</span></a>
+        <a href="donnees_mois.html" title="Données mois" aria-label="Données mois" aria-current="page" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 bg-emerald-600 text-white shadow-sm"><i class="fa-solid fa-coins text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Mois</span></a>
+        <a href="details.html" title="Détails" aria-label="Détails" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-table-list text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Détails</span></a>
+    </nav>
+
+    <!-- Contenu Principal Défilable -->
+    <main class="flex-1 flex flex-col p-3 sm:p-5 max-w-6xl w-full mx-auto overflow-hidden space-y-4">
+        
+        <!-- Barre de Filtre & Recherche Rapide -->
+        <div class="bg-white p-3 rounded-2xl shadow-sm border border-gray-200 flex flex-wrap items-center justify-between gap-2.5 flex-shrink-0">
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-xs font-bold text-gray-600 flex items-center gap-1.5">
+                    <i class="fa-solid fa-filter text-amber-500"></i> Filtrer par année :
+                </span>
+                <select id="filter-year-select" onchange="clearMonthSelection(true); renderTable()" class="bg-slate-50 border border-gray-300 rounded-xl px-3 py-1.5 text-xs font-bold outline-none cursor-pointer text-gray-800 focus:border-amber-500">
+                    <option value="all">Toutes les années (depuis 2021)</option>
+                </select>
+                <button type="button" onclick="jumpToCurrentMonth()" class="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1">
+                    <i class="fa-solid fa-calendar-day text-amber-600"></i>
+                    <span>Mois en cours</span>
+                </button>
+                <button type="button" onclick="forceRecalcAllConges()" class="px-2.5 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1" title="Recalcule les congés de tous les mois depuis le début à partir des heures pointées">
+                    <i class="fa-solid fa-wand-magic-sparkles text-teal-600"></i>
+                    <span>Recalculer congés</span>
+                </button>
+            </div>
+
+            <div class="text-[11px] text-gray-500 font-medium">
+                <i class="fa-solid fa-circle-info text-blue-500 mr-1"></i>
+                Les valeurs saisies s'enregistrent automatiquement et alimentent les indicateurs glissants du Récap.
+            </div>
+        </div>
+
+        <!-- Barre de sélection multiple -->
+        <div id="bulk-bar" class="hidden bg-amber-50 border border-amber-300 rounded-2xl px-3 py-2 flex flex-wrap items-center gap-2 text-xs flex-shrink-0 shadow-sm">
+            <span class="font-black text-amber-900 flex items-center gap-1.5"><i class="fa-solid fa-check-double text-amber-600"></i><span id="bulk-count">0 mois sélectionné</span></span>
+            <span class="text-amber-800 hidden sm:inline">Appliquer la même valeur :</span>
+            <select id="bulk-field" class="bg-white border border-amber-300 rounded-lg px-2 py-1 font-bold text-gray-800 outline-none">
+                <option value="rem">Rémunération</option>
+                <option value="ca">CA</option>
+            </select>
+            <input type="number" id="bulk-value" step="10" min="0" placeholder="Valeur" onkeydown="if(event.key === 'Enter') applyBulkFromBar()" class="w-24 sm:w-28 bg-white border border-amber-300 rounded-lg px-2 py-1 text-right font-mono font-bold text-gray-800 outline-none focus:border-amber-500">
+            <button type="button" onclick="applyBulkFromBar()" class="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-sm">Appliquer</button>
+            <button type="button" onclick="clearMonthSelection()" class="ml-auto px-2.5 py-1 bg-white hover:bg-gray-100 border border-gray-200 text-gray-700 font-bold rounded-lg" title="Désélectionner (Échap)"><i class="fa-solid fa-xmark mr-1"></i>Désélectionner</button>
+        </div>
+
+        <!-- Tableau Complet de Tous les Mois -->
+        <div class="flex-1 bg-white border border-gray-200 rounded-2xl shadow-sm overflow-hidden flex flex-col">
+            <div class="overflow-x-hidden overflow-y-auto flex-1">
+                <table class="w-full table-fixed text-[11px] sm:text-xs text-left text-gray-600">
+                    <colgroup>
+                        <col class="w-[22%]">
+                        <col class="w-[13%] sm:w-[12%]">
+                        <col class="w-[19%]">
+                        <col class="w-[19%]">
+                        <col class="w-[14%]">
+                        <col class="w-[13%] sm:w-[14%]">
+                    </colgroup>
+                    <thead class="text-[9px] sm:text-[11px] text-gray-700 uppercase bg-slate-100 border-b border-gray-200 font-extrabold tracking-tight sm:tracking-wider sticky top-0 z-10 shadow-sm">
+                        <tr>
+                            <th class="px-1.5 sm:px-3 py-2.5 text-center">
+                                <button type="button" id="month-sort-btn" onclick="toggleMonthSort()" title="Trier les mois" class="inline-flex items-center justify-center gap-1 uppercase font-extrabold hover:text-amber-700 transition-colors">
+                                    <span>Mois</span> <i id="month-sort-icon" class="fa-solid fa-arrow-down-wide-short text-amber-600"></i>
+                                </button>
+                            </th>
+                            <th class="px-1 sm:px-2 py-2.5 text-center" title="Heures réelles"><span class="sm:hidden">H</span><span class="hidden sm:inline">Heures</span></th>
+                            <th class="px-1.5 sm:px-3 py-2.5 text-center" title="Chiffre d'affaires (€)">CA</th>
+                            <th class="px-1.5 sm:px-3 py-2.5 text-center" title="Rémunération nette (€)">Rém.</th>
+                            <th class="px-1 sm:px-2 py-2.5 text-center" title="Congés pris (jours)">Congés</th>
+                            <th class="px-1 sm:px-2 py-2.5 text-center" title="Pointage calendrier"><i class="fa-solid fa-calendar-check text-teal-600 sm:hidden"></i><span class="hidden sm:inline">Pointage</span></th>
+                        </tr>
+                    </thead>
+                    <tbody id="months-table-body" class="divide-y divide-gray-100 font-medium">
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- MODALE : Calendrier Mensuel avec Heures / Jour (Lundi à Vendredi) & Pointage des Congés -->
+    <div id="month-calendar-modal" class="fixed inset-0 bg-gray-900 bg-opacity-50 hidden items-center justify-center z-[70] px-3 sm:px-4">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-gray-100 bg-gradient-to-r from-teal-50 to-emerald-50 flex justify-between items-center flex-shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center text-sm shadow-sm">
+                        <i class="fa-solid fa-calendar-check"></i>
+                    </div>
+                    <div>
+                        <div class="flex items-center gap-2">
+                            <h3 class="text-sm font-bold text-gray-800">Calendrier des Heures & Congés :</h3>
+                            <div class="flex items-center gap-1 bg-white border border-teal-300 rounded-lg px-2 py-0.5 shadow-sm">
+                                <button type="button" onclick="changeCalModalMonth(-1)" class="text-teal-700 hover:text-teal-900 px-1 font-bold text-xs" title="Mois précédent">
+                                    <i class="fa-solid fa-chevron-left"></i>
+                                </button>
+                                <span id="cal-modal-month-label" class="text-teal-800 font-black text-xs min-w-[100px] text-center"></span>
+                                <button type="button" onclick="changeCalModalMonth(1)" class="text-teal-700 hover:text-teal-900 px-1 font-bold text-xs" title="Mois suivant">
+                                    <i class="fa-solid fa-chevron-right"></i>
+                                </button>
+                            </div>
+                        </div>
+                        <p class="text-[10px] text-gray-500 mt-0.5">Proposition automatique selon les heures pointées, modifiable : cochez ½j ou 1j par jour.</p>
+                    </div>
+                </div>
+                <button onclick="closeMonthCalendarModal()" class="text-gray-400 hover:text-gray-600 p-1">
+                    <i class="fa-solid fa-xmark text-base"></i>
+                </button>
+            </div>
+
+            <!-- Synthèse supérieure du calendrier -->
+            <div class="px-5 py-2.5 bg-slate-50 border-b border-gray-200 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center flex-shrink-0">
+                <div class="bg-white border border-gray-200 p-2 rounded-lg">
+                    <span class="text-[9px] uppercase font-bold text-gray-400 block">Total travaillé</span>
+                    <span class="text-xs sm:text-sm font-black text-emerald-600 font-mono" id="cal-summary-hours">0h00</span>
+                </div>
+                <div class="bg-white border border-gray-200 p-2 rounded-lg">
+                    <span class="text-[9px] uppercase font-bold text-gray-400 block">Jours ouvrables</span>
+                    <span class="text-xs sm:text-sm font-black text-gray-800 font-mono" id="cal-summary-workdays">0 j</span>
+                </div>
+                <div class="bg-white border border-amber-200 p-2 rounded-lg bg-amber-50/40">
+                    <span class="text-[9px] uppercase font-bold text-amber-700 block">Total congés</span>
+                    <span class="text-xs sm:text-sm font-black text-amber-800 font-mono" id="cal-summary-conges">0 j</span>
+                </div>
+                <div class="bg-white border border-teal-200 p-2 rounded-lg bg-teal-50/40">
+                    <span class="text-[9px] uppercase font-bold text-teal-700 block">Semaines congés (5j)</span>
+                    <span class="text-xs sm:text-sm font-black text-teal-800 font-mono" id="cal-summary-conges-weeks">0 sem.</span>
+                </div>
+            </div>
+
+            <!-- Grille du calendrier (Lundi à Vendredi) -->
+            <div class="p-3 sm:p-5 overflow-y-auto flex-1">
+                <div class="mb-2 bg-teal-50/70 border border-teal-200 rounded-xl px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
+                    <span class="font-black text-teal-900 flex items-center gap-1"><i class="fa-solid fa-wand-magic-sparkles text-teal-600"></i> Analyse auto des heures</span>
+                    <label class="flex items-center gap-1 text-gray-700 font-semibold">
+                        moins de
+                        <input type="number" id="auto-full-below" min="0" max="24" step="0.5" onchange="saveAutoCongesSettings()" class="w-12 bg-white border border-gray-300 rounded px-1 py-0.5 text-center font-mono font-bold outline-none focus:border-teal-500">
+                        h → <b class="text-amber-800">1 j</b>
+                    </label>
+                    <label class="flex items-center gap-1 text-gray-700 font-semibold">
+                        moins de
+                        <input type="number" id="auto-half-below" min="0" max="24" step="0.5" onchange="saveAutoCongesSettings()" class="w-12 bg-white border border-gray-300 rounded px-1 py-0.5 text-center font-mono font-bold outline-none focus:border-teal-500">
+                        h → <b class="text-amber-800">½ j</b>
+                    </label>
+                    <button type="button" onclick="runAutoCongesAnalysis()" class="ml-auto px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg shadow-sm flex items-center gap-1" title="Recalcule les congés des jours passés à partir des heures pointées (les jours modifiés à la main sont conservés)">
+                        <i class="fa-solid fa-rotate"></i> Analyser le mois
+                    </button>
+                    <p class="w-full text-[10px] text-gray-500">Jours passés uniquement, hors week-ends (jours fériés comptés comme les autres jours). Le calcul est fait automatiquement sur tous les mois. Les jours cochés/décochés à la main (<i class="fa-solid fa-hand-pointer"></i>) ne sont pas modifiés par l'analyse.</p>
+                </div>
+
+                <div class="grid grid-cols-5 gap-1.5 sm:gap-2 text-center text-xs font-black uppercase text-gray-600 mb-1 px-1">
+                    <div class="py-1 bg-gray-100 rounded-lg">Lundi</div>
+                    <div class="py-1 bg-gray-100 rounded-lg">Mardi</div>
+                    <div class="py-1 bg-gray-100 rounded-lg">Mercredi</div>
+                    <div class="py-1 bg-gray-100 rounded-lg">Jeudi</div>
+                    <div class="py-1 bg-gray-100 rounded-lg">Vendredi</div>
+                </div>
+
+                <div id="cal-month-grid" class="flex flex-col gap-2">
+                    <!-- Généré dynamiquement en JS -->
+                </div>
+            </div>
+
+            <div class="px-5 py-3 border-t border-gray-100 bg-gray-50 flex flex-wrap justify-between items-center gap-2 flex-shrink-0">
+                <div class="text-[11px] text-gray-600 font-medium">
+                    <span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 mr-1"></span>
+                    <span id="cal-footer-conges-breakdown" class="font-bold text-gray-800">0 jour de congé</span>
+                </div>
+                <div class="flex gap-2">
+                    <button onclick="closeMonthCalendarModal()" class="px-4 py-1.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg text-xs shadow-sm transition-colors">
+                        Fermer
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="fixed bottom-6 right-6 bg-gray-900 text-white px-5 py-3 rounded-xl shadow-xl z-50 text-xs font-semibold flex items-center gap-2 transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none">
+        <i id="toast-icon" class="fa-solid fa-circle-check text-emerald-400"></i>
+        <span id="toast-message">Action effectuée</span>
+    </div>
+
+    <script>
+        const LOGS_KEY = 'pwa_time_logs';
+        const MONTH_FINANCIALS_KEY = 'pwa_month_financials';
+
+        let logs = [];
+        let monthFinancials = {};
+
+        // État de la modale calendrier
+        let calModalYear = null;
+        let calModalMonth = null;
+
+        // Tri de la colonne Mois : 'desc' (récent en premier, comme avant) ou 'asc'
+        let monthSortDir = 'desc';
+        // Au premier affichage, le filtre est positionné sur l'année en cours
+        let yearFilterInitialized = false;
+
+        function loadData() {
+            logs = JSON.parse(localStorage.getItem(LOGS_KEY) || '[]');
+            monthFinancials = JSON.parse(localStorage.getItem(MONTH_FINANCIALS_KEY) || '{}');
+            if (!monthFinancials || typeof monthFinancials !== 'object' || Array.isArray(monthFinancials)) monthFinancials = {};
+            if (!Array.isArray(logs)) logs = [];
+            try { sweepAllMonthsConges(false); } catch (e) { console.error('Analyse des congés :', e); }
+            populateYearFilterOptions();
+            renderTable();
+        }
+
+        function calculateWorkDays(year, monthIndexZeroBased) {
+            let workDays = 0;
+            const daysInMonth = new Date(year, monthIndexZeroBased + 1, 0).getDate();
+            for (let day = 1; day <= daysInMonth; day++) {
+                const d = new Date(year, monthIndexZeroBased, day);
+                const dayOfWeek = d.getDay();
+                if (dayOfWeek >= 1 && dayOfWeek <= 5) {
+                    workDays++;
+                }
+            }
+            return workDays;
+        }
+
+        function getISOWeekNumber(d) {
+            const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+            const dayNum = date.getUTCDay() || 7;
+            date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+            const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+            return Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
+        }
+
+        function getLogDurationInSeconds(log) {
+            if (log.durationSeconds != null) return log.durationSeconds;
+            if (log.start && log.end) {
+                const s = timeToSeconds(log.start);
+                const e = timeToSeconds(log.end);
+                const diff = e - s;
+                return diff > 0 ? diff : 0;
+            }
+            return 0;
+        }
+
+        function timeToSeconds(tStr) {
+            if (!tStr) return 0;
+            const parts = tStr.trim().split(':').map(Number);
+            const h = parts[0] || 0;
+            const m = parts[1] || 0;
+            const s = parts[2] || 0;
+            return h * 3600 + m * 60 + s;
+        }
+
+        function formatDurationFromSeconds(totalSecs) {
+            const h = Math.floor(totalSecs / 3600);
+            const m = Math.floor((totalSecs % 3600) / 60);
+            return `${h}h${m.toString().padStart(2, '0')}`;
+        }
+
+        function formatRoundedHours(totalSecs) {
+            const roundedHours = Math.round((totalSecs || 0) / 3600);
+            return `${roundedHours}h`;
+        }
+
+        function getAllMonthsSinceCreation() {
+            const startYear = 2021;
+            const startMonth = 4; // Avril 2021 (création entreprise)
+            
+            const now = new Date();
+            const endYear = now.getFullYear() + 1; // Jusqu'à N+1
+            const endMonth = 12;
+
+            const months = [];
+            for (let y = endYear; y >= startYear; y--) {
+                const mMax = (y === endYear) ? endMonth : 12;
+                const mMin = (y === startYear) ? startMonth : 1;
+                for (let m = mMax; m >= mMin; m--) {
+                    months.push(`${y}-${String(m).padStart(2, '0')}`);
+                }
+            }
+            return months;
+        }
+
+        function populateYearFilterOptions() {
+            const select = document.getElementById('filter-year-select');
+            if (!select) return;
+            const curVal = select.value;
+            select.innerHTML = '<option value="all">Toutes les années (depuis 2021)</option>';
+
+            const nowYear = new Date().getFullYear();
+            for (let y = nowYear + 1; y >= 2021; y--) {
+                const opt = document.createElement('option');
+                opt.value = y;
+                opt.textContent = `Année ${y}`;
+                select.appendChild(opt);
+            }
+
+            if (!yearFilterInitialized) {
+                select.value = String(nowYear);
+                yearFilterInitialized = true;
+            } else if (curVal) {
+                select.value = curVal;
+            }
+        }
+
+        function toggleMonthSort() {
+            monthSortDir = (monthSortDir === 'desc') ? 'asc' : 'desc';
+            renderTable();
+        }
+
+        function jumpToCurrentMonth() {
+            const now = new Date();
+            const curMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+            document.getElementById('filter-year-select').value = String(now.getFullYear());
+            renderTable();
+            setTimeout(() => {
+                const row = document.getElementById(`row-month-${curMonthKey}`);
+                if (row) {
+                    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    row.classList.add('bg-amber-100');
+                    setTimeout(() => row.classList.remove('bg-amber-100'), 2000);
+                }
+            }, 100);
+        }
+
+
+        // ===================== SÉLECTION MULTIPLE DE MOIS =====================
+        const monthSelection = new Set();
+        let monthSelectionAnchor = null;
+
+        function getVisibleMonthOrder() {
+            return Array.from(document.querySelectorAll('#months-table-body tr[data-month]')).map(r => r.dataset.month);
+        }
+
+        // Clic : sélection simple · Maj+clic : plage depuis le dernier mois cliqué · Ctrl/Cmd+clic ou case à cocher : ajouter/retirer
+        function onMonthCellClick(e, mKey) {
+            const isCheckbox = e.target && e.target.classList && e.target.classList.contains('month-select-cb');
+            if (e.shiftKey && monthSelectionAnchor) {
+                const order = getVisibleMonthOrder();
+                const a = order.indexOf(monthSelectionAnchor);
+                const b = order.indexOf(mKey);
+                if (a !== -1 && b !== -1) {
+                    if (!(e.ctrlKey || e.metaKey)) monthSelection.clear();
+                    order.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(k => monthSelection.add(k));
+                }
+            } else if (e.ctrlKey || e.metaKey || isCheckbox) {
+                if (monthSelection.has(mKey)) monthSelection.delete(mKey); else monthSelection.add(mKey);
+                monthSelectionAnchor = mKey;
+            } else {
+                const onlyThis = monthSelection.size === 1 && monthSelection.has(mKey);
+                monthSelection.clear();
+                if (!onlyThis) monthSelection.add(mKey);
+                monthSelectionAnchor = mKey;
+            }
+            if (window.getSelection) { try { window.getSelection().removeAllRanges(); } catch (err) {} }
+            renderTable();
+        }
+
+        function clearMonthSelection(silent) {
+            monthSelection.clear();
+            monthSelectionAnchor = null;
+            if (!silent) renderTable();
+            else updateBulkBar();
+        }
+
+        function updateBulkBar() {
+            const bar = document.getElementById('bulk-bar');
+            if (!bar) return;
+            const n = monthSelection.size;
+            bar.classList.toggle('hidden', n === 0);
+            bar.classList.toggle('flex', n > 0);
+            const cnt = document.getElementById('bulk-count');
+            if (cnt) cnt.textContent = n > 1 ? `${n} mois sélectionnés` : `${n} mois sélectionné`;
+        }
+
+        function applyBulkFromBar() {
+            const field = document.getElementById('bulk-field')?.value || 'rem';
+            const input = document.getElementById('bulk-value');
+            const raw = input ? input.value.trim() : '';
+            if (raw === '' || isNaN(parseFloat(raw))) {
+                showToast("Saisissez une valeur", "error");
+                input?.focus();
+                return;
+            }
+            applyBulkValue(field, raw, Array.from(monthSelection));
+        }
+
+        // Rémunération « saisie » : un 0 saisi compte (remSet = true) ; anciennes données sans indicateur : saisie si > 0
+        function isRemSet(fin) {
+            if (!fin) return false;
+            if (fin.remSet === true) return true;
+            if (fin.remSet === false) return false;
+            return (parseFloat(fin.rem) || 0) > 0;
+        }
+
+        function applyBulkValue(field, val, keys) {
+            if (!keys.length) return;
+            const num = parseFloat(val) || 0;
+            keys.forEach(k => {
+                if (!monthFinancials[k]) monthFinancials[k] = { ca: 0, rem: 0, conges: 0 };
+                monthFinancials[k][field] = num;
+                if (field === 'rem') monthFinancials[k].remSet = true;
+            });
+            localStorage.setItem(MONTH_FINANCIALS_KEY, JSON.stringify(monthFinancials));
+            window.dispatchEvent(new Event('storage'));
+            renderTable();
+            const label = field === 'ca' ? 'CA' : 'Rémunération';
+            showToast(`${label} = ${num.toLocaleString('fr-FR')} € appliqué à ${keys.length} mois`, "success");
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && monthSelection.size > 0) {
+                const calOpen = document.getElementById('month-calendar-modal') && !document.getElementById('month-calendar-modal').classList.contains('hidden');
+                if (!calOpen) clearMonthSelection();
+            }
+        });
+
+        function renderTable() {
+            const tbody = document.getElementById('months-table-body');
+            if (!tbody) return;
+            tbody.innerHTML = '';
+
+            const yearFilter = document.getElementById('filter-year-select')?.value || 'all';
+            let allMonths = getAllMonthsSinceCreation();
+
+            if (yearFilter !== 'all') {
+                allMonths = allMonths.filter(m => m.startsWith(yearFilter));
+            }
+            if (monthSortDir === 'asc') allMonths = allMonths.slice().reverse();
+
+            const sortIcon = document.getElementById('month-sort-icon');
+            if (sortIcon) sortIcon.className = `fa-solid ${monthSortDir === 'asc' ? 'fa-arrow-up-short-wide' : 'fa-arrow-down-wide-short'} text-amber-600`;
+            const sortBtn = document.getElementById('month-sort-btn');
+            if (sortBtn) sortBtn.title = monthSortDir === 'asc' ? 'Tri croissant (cliquer pour décroissant)' : 'Tri décroissant (cliquer pour croissant)';
+
+            const now = new Date();
+            const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+            // Calcul préalable des heures par mois
+            const monthlyHoursMap = {};
+            logs.forEach(l => {
+                if (l.date && l.date.includes('-')) {
+                    const mKey = l.date.substring(0, 7);
+                    const dur = getLogDurationInSeconds(l);
+                    monthlyHoursMap[mKey] = (monthlyHoursMap[mKey] || 0) + dur;
+                }
+            });
+
+            allMonths.forEach(mKey => {
+                const fin = monthFinancials[mKey] || { ca: 0, rem: 0, conges: 0 };
+                const [y, m] = mKey.split('-').map(Number);
+                const dMonth = new Date(y, m - 1, 1);
+                let monthLabel = dMonth.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+                monthLabel = monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1);
+
+                const realSecs = monthlyHoursMap[mKey] || 0;
+                const realHoursDisplay = realSecs > 0 ? formatRoundedHours(realSecs) : '-';
+                const isCurrentMonth = (mKey === currentMonthStr);
+
+                const congesVal = fin.conges != null ? parseFloat(fin.conges) : 0;
+
+                const tr = document.createElement('tr');
+                tr.id = `row-month-${mKey}`;
+                tr.dataset.month = mKey;
+                const isSelected = monthSelection.has(mKey);
+                tr.className = `transition-colors ${isSelected ? 'bg-amber-100/80' : (isCurrentMonth ? 'bg-amber-50/60 font-semibold hover:bg-amber-50/30' : 'hover:bg-amber-50/30')}`;
+
+                const shortLabel = dMonth.toLocaleDateString('fr-FR', { month: 'short', year: '2-digit' }).replace('.', '');
+                const inputBase = 'w-full min-w-0 bg-white border border-gray-300 rounded-md px-1 sm:px-2 py-1 text-right font-mono font-bold text-gray-800 outline-none';
+
+                tr.innerHTML = `
+                    <td class="pl-1.5 pr-1.5 sm:pl-3 sm:pr-3 py-2 text-gray-800 text-left cursor-pointer select-none ${isSelected ? 'border-l-4 border-amber-500' : 'border-l-4 border-transparent'}" onclick="onMonthCellClick(event, '${mKey}')" title="Cliquer pour sélectionner · Maj+clic : plage · Ctrl+clic : ajouter">
+                        <div class="flex items-center justify-start gap-1.5 min-w-0">
+                            <input type="checkbox" class="month-select-cb w-3.5 h-3.5 accent-amber-600 cursor-pointer flex-shrink-0" ${isSelected ? 'checked' : ''} aria-label="Sélectionner ce mois">
+                            <span class="font-bold truncate sm:hidden" title="${escapeHTML(monthLabel)}">${escapeHTML(shortLabel.charAt(0).toUpperCase() + shortLabel.slice(1))}</span>
+                            <span class="font-bold truncate hidden sm:inline">${escapeHTML(monthLabel)}</span>
+                            ${isCurrentMonth ? '<span class="hidden lg:inline text-[9px] bg-amber-500 text-white px-1.5 py-0.5 rounded-full font-black ml-1 shrink-0">En cours</span>' : ''}
+                        </div>
+                    </td>
+                    <td class="px-1 sm:px-2 py-2 text-center font-mono font-bold text-gray-700">${realHoursDisplay}</td>
+                    <td class="px-1 sm:px-3 py-1.5">
+                        <div class="flex items-center justify-center gap-1">
+                            <input type="number" step="50" min="0" data-month="${mKey}" data-field="ca" value="${fin.ca || ''}" placeholder="0"
+                                onchange="updateMonthField('${mKey}', 'ca', this.value)"
+                                onkeydown="if(event.key === 'Enter') this.blur()"
+                                class="${inputBase} focus:border-amber-500 focus:ring-1 focus:ring-amber-400">
+                            <span class="text-gray-400 font-bold hidden sm:inline">€</span>
+                        </div>
+                    </td>
+                    <td class="px-1 sm:px-3 py-1.5">
+                        <div class="flex items-center justify-center gap-1">
+                            <input type="number" step="10" min="0" data-month="${mKey}" data-field="rem" value="${isRemSet(fin) ? (parseFloat(fin.rem) || 0) : ''}" placeholder="non saisi"
+                                onchange="updateMonthField('${mKey}', 'rem', this.value)"
+                                onkeydown="if(event.key === 'Enter') this.blur()"
+                                class="${inputBase} focus:border-emerald-500 focus:ring-1 focus:ring-emerald-400">
+                            <span class="text-gray-400 font-bold hidden sm:inline">€</span>
+                        </div>
+                    </td>
+                    <td class="px-1 sm:px-2 py-1.5">
+                        <div class="flex items-center justify-center gap-1">
+                            <input type="number" step="0.5" min="0" data-month="${mKey}" data-field="conges" value="${congesVal || ''}" placeholder="0"
+                                onchange="updateMonthField('${mKey}', 'conges', this.value)"
+                                onkeydown="if(event.key === 'Enter') this.blur()"
+                                class="w-full min-w-0 bg-white border ${congesVal > 0 ? 'border-amber-400 bg-amber-50/40 text-amber-900 font-black' : 'border-gray-300 text-gray-800 font-bold'} rounded-md px-1 py-1 text-center font-mono outline-none focus:border-amber-500">
+                        </div>
+                    </td>
+                    <td class="px-0.5 sm:px-2 py-1.5 text-center">
+                        <button type="button" onclick="openMonthCalendarModalFor('${mKey}')" class="w-full max-w-[110px] px-1 sm:px-2 py-1 ${congesVal > 0 ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-700 border-slate-200'} hover:bg-teal-50 hover:text-teal-900 hover:border-teal-300 border rounded-md text-[11px] font-bold transition-all shadow-sm flex items-center justify-center gap-1 mx-auto active:scale-95" title="${congesVal > 0 ? congesVal + ' j pointés — ' : ''}Pointer ou vérifier les congés par jour dans le calendrier" aria-label="Pointer les congés">
+                            <i class="fa-solid fa-calendar-check text-teal-600"></i>
+                            <span class="hidden sm:inline truncate">${congesVal > 0 ? congesVal + ' j' : 'Pointer'}</span>
+                        </button>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+
+            // La sélection ne garde que les mois affichés
+            const visible = new Set(allMonths);
+            Array.from(monthSelection).forEach(k => { if (!visible.has(k)) monthSelection.delete(k); });
+            updateBulkBar();
+        }
+
+        function updateMonthField(mKey, field, val) {
+            // Plusieurs mois sélectionnés : la valeur CA / rémunération saisie s'applique à toute la sélection
+            if ((field === 'ca' || field === 'rem') && monthSelection.has(mKey) && monthSelection.size > 1) {
+                applyBulkValue(field, val, Array.from(monthSelection));
+                return;
+            }
+            if (!monthFinancials[mKey]) monthFinancials[mKey] = { ca: 0, rem: 0, conges: 0 };
+            const num = parseFloat(val) || 0;
+            monthFinancials[mKey][field] = num;
+            if (field === 'conges') monthFinancials[mKey].congesManualTotal = true;
+            // Rém. : un 0 saisi est une vraie valeur ; un champ vidé = non saisi
+            if (field === 'rem') monthFinancials[mKey].remSet = String(val ?? '').trim() !== '';
+
+            // Sauvegarde immédiate dans localStorage (accessible partout)
+            localStorage.setItem(MONTH_FINANCIALS_KEY, JSON.stringify(monthFinancials));
+            window.dispatchEvent(new Event('storage'));
+            renderTable();
+            showToast(`Donnée enregistrée pour ${mKey}`, "success");
+        }
+
+
+        // ===================== ANALYSE AUTOMATIQUE DES CONGÉS =====================
+        const AUTO_CONGES_KEY = 'pwa_conges_auto_settings';
+        let autoCongesSettings = { fullBelow: 1, halfBelow: 4 };
+        try {
+            const savedAuto = JSON.parse(localStorage.getItem(AUTO_CONGES_KEY) || 'null');
+            if (savedAuto && typeof savedAuto === 'object') autoCongesSettings = { ...autoCongesSettings, ...savedAuto };
+        } catch (e) {}
+
+        function saveAutoCongesSettings() {
+            const f = parseFloat(document.getElementById('auto-full-below')?.value);
+            const h = parseFloat(document.getElementById('auto-half-below')?.value);
+            autoCongesSettings.fullBelow = isNaN(f) ? 1 : Math.max(0, f);
+            autoCongesSettings.halfBelow = isNaN(h) ? 4 : Math.max(autoCongesSettings.fullBelow, h);
+            try { localStorage.setItem(AUTO_CONGES_KEY, JSON.stringify(autoCongesSettings)); } catch (e) {}
+            fillAutoCongesInputs();
+            if (calModalYear && calModalMonth) {
+                saveCurrentCalMonthCongesInMemory();
+                renderMonthCalendarGrid(calModalYear, calModalMonth);
+            }
+        }
+
+        function fillAutoCongesInputs() {
+            const f = document.getElementById('auto-full-below');
+            const h = document.getElementById('auto-half-below');
+            if (f) f.value = autoCongesSettings.fullBelow;
+            if (h) h.value = autoCongesSettings.halfBelow;
+        }
+
+        // Jours fériés français (fixes + Pâques, Ascension, Pentecôte)
+        const holidayCache = {};
+        function getFrenchHolidays(year) {
+            if (holidayCache[year]) return holidayCache[year];
+            const pad = n => String(n).padStart(2, '0');
+            const key = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+            // Calcul de Pâques (algorithme de Meeus)
+            const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+            const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+            const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+            const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7;
+            const m = Math.floor((a + 11 * h + 22 * l) / 451);
+            const month = Math.floor((h + l - 7 * m + 114) / 31);
+            const day = ((h + l - 7 * m + 114) % 31) + 1;
+            const easter = new Date(year, month - 1, day);
+            const plus = n => { const x = new Date(easter); x.setDate(x.getDate() + n); return key(x); };
+            const set = new Set([
+                `${year}-01-01`, `${year}-05-01`, `${year}-05-08`, `${year}-07-14`,
+                `${year}-08-15`, `${year}-11-01`, `${year}-11-11`, `${year}-12-25`,
+                plus(1), plus(39), plus(50)
+            ]);
+            holidayCache[year] = set;
+            return set;
+        }
+
+        function isFrenchHoliday(dateStr) {
+            return getFrenchHolidays(parseInt(dateStr.slice(0, 4), 10)).has(dateStr);
+        }
+
+        function todayStr() {
+            const n = new Date();
+            return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+        }
+
+        // Proposition pour un jour : 1, 0.5, 0 (travaillé) ou null (pas d'analyse possible)
+        function suggestCongeForDay(dateStr, workedSecs, monthHasLogs) {
+            if (!monthHasLogs) return null;          // aucun pointage ce mois : données insuffisantes
+            if (dateStr >= todayStr()) return null;  // jour non terminé ou futur
+            const h = workedSecs / 3600;
+            if (h < autoCongesSettings.fullBelow) return 1;
+            if (h < autoCongesSettings.halfBelow) return 0.5;
+            return 0;
+        }
+
+        function getMonthDailyWorkedMap(monthStr) {
+            const map = {};
+            logs.forEach(l => {
+                if (l.date && l.date.startsWith(monthStr)) map[l.date] = (map[l.date] || 0) + getLogDurationInSeconds(l);
+            });
+            return map;
+        }
+
+        // Applique l'analyse sur un mois (les jours modifiés à la main sont conservés)
+        function applyAutoConges(year, month, opts = {}) {
+            const monthStr = `${year}-${String(month).padStart(2, '0')}`;
+            const worked = opts.worked || getMonthDailyWorkedMap(monthStr);
+            const monthHasLogs = Object.keys(worked).length > 0;
+            if (!monthFinancials[monthStr]) monthFinancials[monthStr] = { ca: 0, rem: 0, conges: 0 };
+            const fin = monthFinancials[monthStr];
+            const daily = { ...(fin.dailyConges || {}) };
+            const manual = fin.dailyCongesManual || {};
+            let changed = 0;
+
+            const daysInMonth = new Date(year, month, 0).getDate();
+            for (let dNum = 1; dNum <= daysInMonth; dNum++) {
+                const dt = new Date(year, month - 1, dNum);
+                const dow = dt.getDay();
+                if (dow === 0 || dow === 6) continue;
+                const dateStr = `${monthStr}-${String(dNum).padStart(2, '0')}`;
+                if (manual[dateStr]) continue;
+                const sugg = suggestCongeForDay(dateStr, worked[dateStr] || 0, monthHasLogs);
+                if (sugg === null) continue;
+                const cur = parseFloat(daily[dateStr]) || 0;
+                if (cur !== sugg) changed++;
+                if (sugg > 0) daily[dateStr] = sugg; else delete daily[dateStr];
+            }
+
+            fin.dailyConges = daily;
+            fin.conges = Object.values(daily).reduce((a, v) => a + (parseFloat(v) || 0), 0);
+            fin.congesAuto = true;
+            delete fin.congesManualTotal;
+            if (opts.save !== false) {
+                localStorage.setItem(MONTH_FINANCIALS_KEY, JSON.stringify(monthFinancials));
+                window.dispatchEvent(new Event('storage'));
+            }
+            return { changed, monthHasLogs };
+        }
+
+        // Bouton "Analyser le mois"
+        function runAutoCongesAnalysis() {
+            if (!calModalYear || !calModalMonth) return;
+            saveCurrentCalMonthCongesInMemory();
+            const res = applyAutoConges(calModalYear, calModalMonth);
+            renderMonthCalendarGrid(calModalYear, calModalMonth);
+            if (!res.monthHasLogs) showToast("Aucun pointage ce mois : analyse impossible", "error");
+            else showToast(res.changed ? `Analyse appliquée : ${res.changed} jour(s) mis à jour` : "Analyse : aucun changement", "success");
+        }
+
+        // ===== Balayage automatique de tous les mois depuis le début =====
+        // - mois jamais pointés ou déjà gérés automatiquement : recalculés à partir des heures
+        // - ancien pointage manuel : les jours déjà cochés sont conservés (considérés comme manuels), le reste est analysé
+        // - mois dont le total de congés a été saisi directement dans le tableau : conservés (sauf recalcul forcé)
+        // - mois sans aucun pointage d'heures : non modifiés
+        function sweepAllMonthsConges(force = false) {
+            const curMonth = todayStr().slice(0, 7);
+            const workedByMonth = {};
+            logs.forEach(l => {
+                if (!l.date || l.date.length < 10) return;
+                const m = l.date.slice(0, 7);
+                if (!workedByMonth[m]) workedByMonth[m] = {};
+                workedByMonth[m][l.date] = (workedByMonth[m][l.date] || 0) + getLogDurationInSeconds(l);
+            });
+
+            const before = JSON.stringify(monthFinancials);
+            let monthsDone = 0;
+
+            getAllMonthsSinceCreation().filter(m => m <= curMonth).forEach(mStr => {
+                const fin = monthFinancials[mStr] || {};
+                if (!force) {
+                    if (fin.congesManualTotal) return;
+                    if (fin.dailyConges === undefined && (parseFloat(fin.conges) || 0) > 0) {
+                        // Total saisi à la main dans le tableau avant l'automatisation : on le garde
+                        fin.congesManualTotal = true;
+                        monthFinancials[mStr] = fin;
+                        return;
+                    }
+                }
+                if (!workedByMonth[mStr]) return;
+
+                if (fin.dailyConges !== undefined && !fin.congesAuto) {
+                    // Pointage fait avant l'automatisation : chaque jour coché devient « manuel »
+                    fin.dailyCongesManual = fin.dailyCongesManual || {};
+                    Object.keys(fin.dailyConges).forEach(d => { fin.dailyCongesManual[d] = true; });
+                }
+                monthFinancials[mStr] = fin;
+                const [y, mo] = mStr.split('-').map(Number);
+                applyAutoConges(y, mo, { save: false, worked: workedByMonth[mStr] });
+                monthsDone++;
+            });
+
+            const changed = JSON.stringify(monthFinancials) !== before;
+            if (changed) {
+                localStorage.setItem(MONTH_FINANCIALS_KEY, JSON.stringify(monthFinancials));
+            }
+            return { changed, monthsDone };
+        }
+
+        // Bouton : tout recalculer (y compris les totaux saisis à la main dans le tableau)
+        function forceRecalcAllConges() {
+            const ok = confirm("Recalculer les congés de tous les mois à partir des heures pointées ?\n\n"
+                + "• Les jours cochés/décochés à la main dans le calendrier sont conservés.\n"
+                + "• Les totaux de congés saisis directement dans le tableau seront remplacés (sauf mois sans pointage).");
+            if (!ok) return;
+            const res = sweepAllMonthsConges(true);
+            window.dispatchEvent(new Event('storage'));
+            renderTable();
+            showToast(`Congés recalculés sur ${res.monthsDone} mois`, "success");
+        }
+
+        function markCongeManual(dateStr) {
+            const monthStr = dateStr.slice(0, 7);
+            if (!monthFinancials[monthStr]) monthFinancials[monthStr] = { ca: 0, rem: 0, conges: 0 };
+            if (!monthFinancials[monthStr].dailyCongesManual) monthFinancials[monthStr].dailyCongesManual = {};
+            monthFinancials[monthStr].dailyCongesManual[dateStr] = true;
+            monthFinancials[monthStr].congesAuto = true;
+            delete monthFinancials[monthStr].congesManualTotal;
+        }
+
+        function openMonthCalendarModalFor(mKey) {
+            const [year, month] = mKey.split('-').map(Number);
+            calModalYear = year;
+            calModalMonth = month;
+
+            fillAutoCongesInputs();
+            updateCalModalHeaderLabel();
+            renderMonthCalendarGrid(calModalYear, calModalMonth);
+
+            const modal = document.getElementById('month-calendar-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeMonthCalendarModal() {
+            const modal = document.getElementById('month-calendar-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+            renderTable();
+        }
+
+        function changeCalModalMonth(offset) {
+            saveCurrentCalMonthCongesInMemory();
+            const d = new Date(calModalYear, calModalMonth - 1 + offset, 1);
+            calModalYear = d.getFullYear();
+            calModalMonth = d.getMonth() + 1;
+            updateCalModalHeaderLabel();
+            renderMonthCalendarGrid(calModalYear, calModalMonth);
+        }
+
+        function updateCalModalHeaderLabel() {
+            const dMonth = new Date(calModalYear, calModalMonth - 1, 1);
+            let monthLabel = dMonth.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+            monthLabel = monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1);
+            const labelEl = document.getElementById('cal-modal-month-label');
+            if (labelEl) labelEl.textContent = monthLabel;
+        }
+
+        function renderMonthCalendarGrid(year, month) {
+            const currentCalMonthStr = `${year}-${String(month).padStart(2, '0')}`;
+            const gridEl = document.getElementById('cal-month-grid');
+            gridEl.innerHTML = '';
+
+            const fin = monthFinancials[currentCalMonthStr] || {};
+            const dailyConges = fin.dailyConges || {};
+            const manualMap = fin.dailyCongesManual || {};
+
+            const dailyHoursMap = {};
+            let totalMonthWorkedSecs = 0;
+
+            logs.forEach(l => {
+                if (l.date && l.date.startsWith(currentCalMonthStr)) {
+                    const dur = getLogDurationInSeconds(l);
+                    dailyHoursMap[l.date] = (dailyHoursMap[l.date] || 0) + dur;
+                    totalMonthWorkedSecs += dur;
+                }
+            });
+
+            const workDays = calculateWorkDays(year, month - 1);
+            const monthHasLogs = Object.keys(dailyHoursMap).length > 0;
+            const congeLabel = v => v === 1 ? '1j' : (v === 0.5 ? '½j' : 'travaillé');
+
+            const firstDayObj = new Date(year, month - 1, 1);
+            let firstDayOfWeek = firstDayObj.getDay();
+            if (firstDayOfWeek === 0) firstDayOfWeek = 7;
+
+            const startMonday = new Date(year, month - 1, 1);
+            startMonday.setDate(1 - (firstDayOfWeek - 1));
+
+            const lastDayObj = new Date(year, month, 0);
+            let lastDayOfWeek = lastDayObj.getDay();
+            if (lastDayOfWeek === 0) lastDayOfWeek = 7;
+            const endSunday = new Date(year, month, 0);
+            endSunday.setDate(lastDayObj.getDate() + (7 - lastDayOfWeek));
+
+            let curWeekMonday = new Date(startMonday);
+            while (curWeekMonday <= endSunday) {
+                const weekNum = getISOWeekNumber(curWeekMonday);
+                const weekKey = `w_${curWeekMonday.getFullYear()}_${weekNum}`;
+
+                let hasCurrentMonthDay = false;
+                for (let d = 0; d < 5; d++) {
+                    const testD = new Date(curWeekMonday);
+                    testD.setDate(curWeekMonday.getDate() + d);
+                    if (testD.getFullYear() === year && (testD.getMonth() + 1) === month) {
+                        hasCurrentMonthDay = true;
+                        break;
+                    }
+                }
+
+                if (hasCurrentMonthDay) {
+                    const weekWrapper = document.createElement('div');
+                    weekWrapper.className = "flex flex-col gap-1 bg-white border border-gray-200 p-2 sm:p-2.5 rounded-xl shadow-sm";
+
+                    const weekHeaderBar = document.createElement('div');
+                    weekHeaderBar.className = "flex items-center justify-between bg-teal-50/80 border border-teal-200/80 px-2.5 py-1 rounded-lg text-xs font-bold text-teal-900";
+                    weekHeaderBar.innerHTML = `
+                        <div class="flex items-center gap-1.5">
+                            <i class="fa-solid fa-calendar-week text-teal-600 text-xs"></i>
+                            <span class="font-extrabold">Semaine ${weekNum}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="setWeekFullConges('${weekKey}', 1)" class="px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-[10px] font-black shadow-sm flex items-center gap-1 transition-all active:scale-95" title="Cocher tous les jours ouvrés (Lun-Ven) de cette semaine en congés 1j">
+                                <i class="fa-solid fa-umbrella-beach text-amber-600"></i>
+                                <span>Cocher toute la semaine (5j)</span>
+                            </button>
+                            <button type="button" onclick="setWeekFullConges('${weekKey}', 0)" class="px-2 py-1 bg-white hover:bg-gray-100 text-gray-600 border border-gray-200 rounded-lg text-[10px] font-bold shadow-sm transition-all" title="Décocher les congés de cette semaine">
+                                <span>Décocher</span>
+                            </button>
+                        </div>
+                    `;
+                    weekWrapper.appendChild(weekHeaderBar);
+
+                    const daysGrid = document.createElement('div');
+                    daysGrid.className = "grid grid-cols-5 gap-1 sm:gap-2";
+
+                    for (let d = 0; d < 5; d++) {
+                        const dayDate = new Date(curWeekMonday);
+                        dayDate.setDate(curWeekMonday.getDate() + d);
+
+                        const isThisMonth = (dayDate.getFullYear() === year && (dayDate.getMonth() + 1) === month);
+
+                        if (isThisMonth) {
+                            const dayNum = dayDate.getDate();
+                            const dayDateStr = `${currentCalMonthStr}-${String(dayNum).padStart(2, '0')}`;
+                            const workedSecs = dailyHoursMap[dayDateStr] || 0;
+                            const currentCongeVal = dailyConges[dayDateStr] != null ? parseFloat(dailyConges[dayDateStr]) : 0;
+                            const isConge = currentCongeVal > 0;
+                            const isHoliday = isFrenchHoliday(dayDateStr);
+                            const isManual = !!manualMap[dayDateStr];
+                            const sugg = suggestCongeForDay(dayDateStr, workedSecs, monthHasLogs);
+                            let infoTag = '';
+                            if (isHoliday) {
+                                infoTag = '<span class="text-[8px] font-black uppercase text-indigo-600 bg-indigo-50 border border-indigo-200 px-1 rounded">Férié</span>';
+                            } else if (isManual) {
+                                infoTag = `<span class="text-[8px] font-bold text-gray-500" title="Modifié à la main : conservé par l'analyse automatique"><i class="fa-solid fa-hand-pointer"></i>${sugg !== null && sugg !== currentCongeVal ? ` <span class="text-teal-700">suggéré : ${congeLabel(sugg)}</span>` : ''}</span>`;
+                            } else if (sugg !== null && sugg > 0 && sugg === currentCongeVal) {
+                                infoTag = '<span class="text-[8px] font-black uppercase text-teal-700 bg-teal-50 border border-teal-200 px-1 rounded" title="Proposé automatiquement d\'après les heures pointées">auto</span>';
+                            } else if (sugg !== null && sugg !== currentCongeVal) {
+                                infoTag = `<span class="text-[8px] font-bold text-teal-700" title="Cliquez sur « Analyser le mois » pour appliquer">suggéré : ${congeLabel(sugg)}</span>`;
+                            }
+
+                            const dayCard = document.createElement('div');
+                            dayCard.id = `cal-day-${dayDateStr}`;
+                            dayCard.className = `rounded-xl border p-1.5 sm:p-2 flex flex-col justify-between min-h-[75px] sm:min-h-[80px] transition-all relative ${isConge ? 'bg-amber-50/90 border-amber-300 text-amber-950 shadow-sm' : 'bg-white border-gray-200 hover:border-teal-400 text-gray-800'}`;
+
+                            let workedBadge = `<span class="text-[9px] text-gray-300 font-mono">-</span>`;
+                            if (workedSecs > 0) {
+                                if (workedSecs < 3 * 3600) {
+                                    workedBadge = `<span class="inline-block text-[10px] font-mono font-black text-orange-700 bg-orange-100 border border-orange-200 px-1 py-0.2 rounded">${formatDurationFromSeconds(workedSecs)}</span>`;
+                                } else {
+                                    workedBadge = `<span class="inline-block text-[10px] font-mono font-black text-emerald-700 bg-emerald-100/80 px-1 py-0.2 rounded">${formatDurationFromSeconds(workedSecs)}</span>`;
+                                }
+                            }
+
+                            dayCard.innerHTML = `
+                                <div class="flex items-center justify-between">
+                                    <span class="text-xs font-black text-gray-700">${dayNum}</span>
+                                    ${workedBadge}
+                                </div>
+                                <div class="min-h-[12px] leading-none mt-0.5 truncate">${infoTag}</div>
+                                <div class="mt-1 flex items-center justify-center gap-1 sm:gap-1.5 bg-black/5 rounded-lg py-1 px-0.5">
+                                    <label class="cursor-pointer flex items-center gap-0.5 text-[9px] font-bold text-gray-600 hover:text-amber-700" title="1/2 journée de congé (0.5j)">
+                                        <input type="checkbox" data-date="${dayDateStr}" data-week="${weekKey}" data-val="0.5" onchange="onCongeCheckboxChange('${dayDateStr}', 0.5, this)" class="cal-conge-cb cal-conge-half rounded text-amber-600 w-3 h-3 cursor-pointer" ${currentCongeVal === 0.5 ? 'checked' : ''}>
+                                        <span>½j</span>
+                                    </label>
+                                    <span class="text-gray-300 text-[9px]">|</span>
+                                    <label class="cursor-pointer flex items-center gap-0.5 text-[9px] font-bold text-gray-600 hover:text-amber-700" title="1 journée complète de congé (1j)">
+                                        <input type="checkbox" data-date="${dayDateStr}" data-week="${weekKey}" data-val="1" onchange="onCongeCheckboxChange('${dayDateStr}', 1, this)" class="cal-conge-cb cal-conge-full rounded text-amber-600 w-3 h-3 cursor-pointer" ${currentCongeVal === 1 ? 'checked' : ''}>
+                                        <span>1j</span>
+                                    </label>
+                                </div>
+                            `;
+                            daysGrid.appendChild(dayCard);
+                        } else {
+                            const emptyCell = document.createElement('div');
+                            emptyCell.className = "bg-gray-50/40 border border-dashed border-gray-200 rounded-xl min-h-[75px]";
+                            daysGrid.appendChild(emptyCell);
+                        }
+                    }
+
+                    weekWrapper.appendChild(daysGrid);
+                    gridEl.appendChild(weekWrapper);
+                }
+
+                curWeekMonday.setDate(curWeekMonday.getDate() + 7);
+            }
+
+            document.getElementById('cal-summary-hours').textContent = formatDurationFromSeconds(totalMonthWorkedSecs);
+            document.getElementById('cal-summary-workdays').textContent = `${workDays} j`;
+            recalcCalCongesSummary();
+        }
+
+        // Action rapide : cocher toute la semaine
+        function setWeekFullConges(weekKey, val) {
+            const cbs = document.querySelectorAll(`.cal-conge-cb[data-week="${weekKey}"]`);
+            cbs.forEach(cb => markCongeManual(cb.getAttribute('data-date')));
+            cbs.forEach(cb => {
+                const isFull = cb.classList.contains('cal-conge-full');
+                const dateStr = cb.getAttribute('data-date');
+                const card = document.getElementById(`cal-day-${dateStr}`);
+                if (val === 1) {
+                    if (isFull) {
+                        cb.checked = true;
+                        if (card) card.classList.add('bg-amber-50/90', 'border-amber-300', 'text-amber-950');
+                    } else {
+                        cb.checked = false;
+                    }
+                } else {
+                    cb.checked = false;
+                    if (card) card.classList.remove('bg-amber-50/90', 'border-amber-300', 'text-amber-950');
+                }
+            });
+            recalcCalCongesSummary();
+            saveCurrentCalMonthCongesInMemory();
+            localStorage.setItem(MONTH_FINANCIALS_KEY, JSON.stringify(monthFinancials));
+            window.dispatchEvent(new Event('storage'));
+            renderMonthCalendarGrid(calModalYear, calModalMonth);
+        }
+
+        function onCongeCheckboxChange(dateStr, val, checkboxEl) {
+            markCongeManual(dateStr);
+            const card = document.getElementById(`cal-day-${dateStr}`);
+            const otherCb = card.querySelector(val === 1 ? '.cal-conge-half' : '.cal-conge-full');
+
+            if (checkboxEl.checked) {
+                if (otherCb) otherCb.checked = false;
+                card.classList.add('bg-amber-50/90', 'border-amber-300', 'text-amber-950');
+            } else {
+                card.classList.remove('bg-amber-50/90', 'border-amber-300', 'text-amber-950');
+            }
+            recalcCalCongesSummary();
+            saveCurrentCalMonthCongesInMemory();
+            localStorage.setItem(MONTH_FINANCIALS_KEY, JSON.stringify(monthFinancials));
+            window.dispatchEvent(new Event('storage'));
+            renderMonthCalendarGrid(calModalYear, calModalMonth);
+        }
+
+        function recalcCalCongesSummary() {
+            const cbs = document.querySelectorAll('.cal-conge-cb:checked');
+            let totalConges = 0;
+
+            cbs.forEach(cb => {
+                totalConges += parseFloat(cb.getAttribute('data-val')) || 0;
+            });
+
+            const weeks = Math.floor(totalConges / 5);
+            const remDays = totalConges % 5;
+            const remDaysStr = (remDays > 0) ? (Number.isInteger(remDays) ? `${remDays} j` : `${remDays.toFixed(1).replace('.', ',')} j`) : '';
+
+            let breakdownText = `${totalConges} jour${totalConges > 1 ? 's' : ''} = ${weeks} semaine${weeks > 1 ? 's' : ''}`;
+            if (remDays > 0) {
+                breakdownText += ` + ${remDaysStr}`;
+            }
+
+            document.getElementById('cal-summary-conges').textContent = `${totalConges} j`;
+            document.getElementById('cal-summary-conges-weeks').textContent = `${weeks} sem.${remDays > 0 ? ' + ' + remDaysStr : ''}`;
+            document.getElementById('cal-footer-conges-breakdown').textContent = breakdownText;
+
+            return totalConges;
+        }
+
+        function saveCurrentCalMonthCongesInMemory() {
+            if (!calModalYear || !calModalMonth) return;
+            const currentCalMonthStr = `${calModalYear}-${String(calModalMonth).padStart(2, '0')}`;
+            const cbs = document.querySelectorAll('.cal-conge-cb:checked');
+            const dailyConges = {};
+            let totalConges = 0;
+
+            cbs.forEach(cb => {
+                const dateStr = cb.getAttribute('data-date');
+                const val = parseFloat(cb.getAttribute('data-val')) || 0;
+                dailyConges[dateStr] = val;
+                totalConges += val;
+            });
+
+            if (!monthFinancials[currentCalMonthStr]) monthFinancials[currentCalMonthStr] = {};
+            monthFinancials[currentCalMonthStr].dailyConges = dailyConges;
+            monthFinancials[currentCalMonthStr].conges = totalConges;
+        }
+
+        function showToast(message, type = "success") {
+            const toast = document.getElementById('toast');
+            const icon = document.getElementById('toast-icon');
+            document.getElementById('toast-message').textContent = message;
+
+            if (type === "success") {
+                icon.className = "fa-solid fa-circle-check text-emerald-400";
+            } else if (type === "error") {
+                icon.className = "fa-solid fa-triangle-exclamation text-rose-400";
+            } else {
+                icon.className = "fa-solid fa-circle-info text-blue-400";
+            }
+
+            toast.classList.remove('translate-y-20', 'opacity-0');
+            setTimeout(() => {
+                toast.classList.add('translate-y-20', 'opacity-0');
+            }, 2500);
+        }
+
+        function escapeHTML(str) {
+            if (!str) return '';
+            return str.replace(/[&<>'"]/g, 
+                tag => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'}[tag] || tag)
+            );
+        }
+
+        window.addEventListener('storage', (e) => {
+            if (e.key === LOGS_KEY || e.key === MONTH_FINANCIALS_KEY) {
+                loadData();
+            }
+        });
+
+        loadData();
+    </script>
+    <!-- ===== Export Excel (joint à la sauvegarde quotidienne et à la sauvegarde manuelle) ===== -->
+    <script>
+    (function () {
+        if (window.PWAExcelExport) return;
+        const pad = n => String(n).padStart(2, '0');
+        const readJSON = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } };
+        const fileName = () => { const d = new Date(); return `export_${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.xlsx`; };
+        const nowYM = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+        const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return `${y}-${pad(m)}`; };
+        const fyOf = ym => { const [y, m] = ym.split('-').map(Number); return m < 4 ? y - 1 : y; };
+        const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+        const monthLabel = ym => `${MONTHS[parseInt(ym.slice(5), 10) - 1]} ${ym.slice(0, 4)}`;
+        const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0); };
+        const isoToDate = s => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+        function mondayOfWeek(w) { const [y, n] = String(w).split('-W').map(Number); if (!y || !n) return null; const j4 = new Date(y, 0, 4); const m = new Date(j4); m.setDate(j4.getDate() - ((j4.getDay() + 6) % 7) + (n - 1) * 7); return m; }
+        const weekLabel = w => { const p = String(w || '').split('-W'); return p.length === 2 ? `S${p[1]} ${p[0]}` : ''; };
+        function logSecs(l) {
+            if (l.durationSeconds != null) return Number(l.durationSeconds) || 0;
+            if (!l.start || !l.end) return 0;
+            const t = s => { const [h, m] = String(s).split(':').map(Number); return (h || 0) * 3600 + (m || 0) * 60; };
+            let d = t(l.end) - t(l.start); if (d < 0) d += 86400; return d;
+        }
+        const isRemSet = f => !!f && (f.remSet === true || (f.remSet === undefined && (parseFloat(f.rem) || 0) > 0));
+
+        // ---- Dépenses : mêmes règles que la page Compta ----
+        function migrateExpense(exp) {
+            if (!exp || typeof exp !== 'object' || exp.schemaV >= 2) return exp;
+            const e = { ...exp };
+            const txt = `${e.category || ''} ${e.title || ''}`;
+            if (!e.expKind) e.expKind = (e.isLoyer === true || (e.isLoyer !== false && /loyer/i.test(txt))) ? 'loyer' : (e.isPersoPro === true ? 'properso' : 'pro');
+            const isRec = e.type === 'mensuel' || e.isRecurrent === true;
+            e.isRecurrent = isRec;
+            let start = /^\d{4}-\d{2}-\d{2}$/.test(e.date || '') ? e.date : `${new Date().getFullYear()}-${pad(new Date().getMonth() + 1)}-01`;
+            let end = e.endDate || '';
+            if (isRec) {
+                const scope = e.scope || 'from_this_year';
+                const custom = Array.isArray(e.customYears) ? e.customYears.map(Number).filter(isFinite) : [];
+                const firstFy = scope === 'since_start' ? 2021 : (scope === 'custom' ? (custom.length ? Math.min(...custom) : NaN) : (parseInt(e.startYear) || fyOf(start.slice(0, 7))));
+                if (isFinite(firstFy) && fyOf(start.slice(0, 7)) !== firstFy) start = `${firstFy}-04-01`;
+                if (scope === 'custom' && custom.length && !end) end = `${Math.max(...custom) + 1}-03`;
+            }
+            if (e.expKind !== 'pro' && /^\d{4}-\d{2}$/.test(e.persoStartMonth || '') && e.persoStartMonth > start.slice(0, 7)) start = `${e.persoStartMonth}-01`;
+            e.date = start; e.endDate = isRec ? end : ''; e.schemaV = 2;
+            return e;
+        }
+        const expKind = e => ['pro', 'properso', 'loyer'].includes(e.expKind) ? e.expKind : 'pro';
+        const expStart = e => (e.date || '').slice(0, 7);
+        const isRec = e => e.type === 'mensuel' || e.isRecurrent === true;
+        function expEnd(e) {
+            const s = expStart(e); if (!s) return '';
+            if (!isRec(e)) { const a = Math.max(1, parseInt(e.amortYears) || 1); return a <= 1 ? s : ymAdd(s, a * 12 - 1); }
+            return /^\d{4}-\d{2}$/.test(e.endDate || '') ? e.endDate : '';
+        }
+        function expAmountAt(e, m) {
+            let amt = parseFloat(e.amountHT) || 0;
+            (Array.isArray(e.priceChanges) ? e.priceChanges : []).filter(c => c && /^\d{4}-\d{2}$/.test(c.from || '') && isFinite(parseFloat(c.amount)))
+                .sort((a, b) => a.from.localeCompare(b.from)).forEach(c => { if (c.from <= m) amt = parseFloat(c.amount) || 0; });
+            return amt;
+        }
+        function expCost(e, m) {
+            const s = expStart(e); if (!s || m < s) return 0;
+            const end = expEnd(e); if (end && m > end) return 0;
+            if (e.type === 'mensuel' && e.trackReal === true && m < nowYM())
+                return (Array.isArray(e.realEntries) ? e.realEntries : []).filter(r => r && String(r.date || '').startsWith(m)).reduce((a, r) => a + (parseFloat(r.amount) || 0), 0);
+            const amt = expAmountAt(e, m);
+            if (e.type === 'mensuel') return amt;
+            if (e.isRecurrent === true) return amt / 12;
+            const a = Math.max(1, parseInt(e.amortYears) || 1);
+            return a <= 1 ? amt : amt / (a * 12);
+        }
+
+        // ===================== Feuilles =====================
+        function buildSheets() {
+            const logs = readJSON('pwa_time_logs', []);
+            const monthFin = readJSON('pwa_month_financials', {});
+            const tasks = readJSON('pwa_task_manager_data', []);
+            const follow = readJSON('pwa_project_followup_data', []);
+            const expenses = (readJSON('pwa_compta_expenses_detailed', []) || []).map(migrateExpense).filter(Boolean);
+            const billed = readJSON('pwa_compta_billed_projects', {});
+            const invStatus = readJSON('pwa_compta_invoice_status', {});
+            const budget = readJSON('pwa_compta_budget_data', {});
+            const fin = readJSON('pwa_project_financials', {});
+            const projects = readJSON('pwa_projects_data', []);
+            const projLabel = p => (fin[p] && fin[p].client) ? `${fin[p].client} - ${p}` : p;
+            const sheets = [];
+
+            // 1. Détails (toutes les saisies d'heures)
+            sheets.push({
+                name: 'Détails heures',
+                cols: [['Date', 'date', 11], ['Début', 's', 7], ['Fin', 's', 7], ['Durée (h)', 'h', 9], ['Type', 's', 11], ['Projet', 's', 22], ['Type de tâche', 's', 18], ['Tâche', 's', 22], ['TS', 's', 5], ['Précisions', 's', 45]],
+                rows: logs.filter(l => l && l.date).sort((a, b) => (a.date + (a.start || '')).localeCompare(b.date + (b.start || '')))
+                    .map(l => [isoToDate(l.date), l.start || '', l.end || '', logSecs(l) / 3600, l.mainType || '', l.project || '', l.taskGroup || '', l.taskDetail || '', l.ts ? 'Oui' : '', l.comments || ''])
+            });
+
+            // 2. Rémunération par mois (depuis le premier mois renseigné)
+            const loyerOf = m => expenses.filter(e => expKind(e) === 'loyer').reduce((a, e) => a + expCost(e, m), 0);
+            const achatsOf = m => expenses.filter(e => expKind(e) === 'properso').reduce((a, e) => a + expCost(e, m), 0);
+            const monthKeys = Object.keys(monthFin).filter(k => /^\d{4}-\d{2}$/.test(k) && (isRemSet(monthFin[k]) || (parseFloat(monthFin[k].ca) || 0) > 0)).sort();
+            const remRows = [];
+            if (monthKeys.length) {
+                const last = monthKeys[monthKeys.length - 1] > nowYM() ? monthKeys[monthKeys.length - 1] : nowYM();
+                for (let m = monthKeys[0]; m <= last; m = ymAdd(m, 1)) {
+                    const f = monthFin[m] || {};
+                    const set = isRemSet(f);
+                    const rem = parseFloat(f.rem) || 0;
+                    const loyer = loyerOf(m);
+                    const conges = Object.values(f.dailyConges || {}).reduce((a, v) => a + (parseFloat(v) || 0), 0) || (parseFloat(f.conges) || 0);
+                    remRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, set ? rem : null, set ? 'Oui' : 'Non', loyer, (set ? rem : 0) + loyer, achatsOf(m), parseFloat(f.ca) || 0, conges || null]);
+                }
+            }
+            sheets.push({
+                name: 'Rémunération',
+                cols: [['Mois (fin)', 'date', 12], ['Exercice', 's', 10], ['Rém. nette', 'eur', 12], ['Saisie', 's', 7], ['Loyer', 'eur', 10], ['Rém. + loyer', 'eur', 13], ['Achats pro/perso (HT)', 'eur', 14], ['CA facturé', 'eur', 12], ['Congés (j)', 'n', 9]],
+                rows: remRows
+            });
+
+            // 3. Tâches à faire
+            const fmap = Object.fromEntries((follow || []).map(it => [String(it.id), it]));
+            sheets.push({
+                name: 'Tâches à faire',
+                cols: [['Projet / catégorie', 's', 22], ['Sous-catégories', 's', 16], ['Tâche', 's', 40], ['Deadline', 's', 10], ['Lundi deadline', 'date', 12], ['Urgence', 's', 9], ['Prérequis en attente', 's', 35], ['Commentaire', 's', 40]],
+                rows: tasks.filter(t => t && !t.completed).sort((a, b) => (a.deadlineWeek || '9999').localeCompare(b.deadlineWeek || '9999'))
+                    .map(t => [t.mainCategory === 'projet' ? (t.project || 'Projet') : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'), (t.subCategories || []).join(', '), t.text || '',
+                        weekLabel(t.deadlineWeek), t.deadlineWeek ? mondayOfWeek(t.deadlineWeek) : null, ({ high: 'Haute', medium: 'Moyenne', low: 'Basse' })[t.urgency] || '',
+                        [...(t.prereqIds || []).map(id => fmap[String(id)]).filter(it => it && (it.type === 'diffusion' ? Object.values(it.visas || {}).some(v => /attente/i.test(String(v || ''))) : it.status !== 'resolved')).map(it => it.type === 'diffusion' ? 'VISA : ' + [it.docType, it.numero, it.title].filter(Boolean).join(' ') : it.title), t.prereqText || ''].filter(Boolean).join(' ; '), t.comment || ''])
+            });
+
+            // 4. Suivi non résolu
+            const TYPES = { sujet: 'Sujet', document: 'Document', rex: 'REX', echange: 'Échange', reunion: 'Réunion', note: 'Note', diffusion: 'Diffusion' };
+            sheets.push({
+                name: 'Suivi en attente',
+                cols: [['Projet', 's', 20], ['Type', 's', 10], ['Thème', 's', 16], ['Intervenants', 's', 20], ['Urgence', 's', 9], ['Intitulé', 's', 40], ['Précisions', 's', 45], ['Date demande', 'date', 12], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.status !== 'resolved' && it.type !== 'diffusion')
+                    .sort((a, b) => String(a.project || '').localeCompare(String(b.project || ''), 'fr') || String(a.date || '').localeCompare(String(b.date || '')))
+                    .map(it => [it.project || '', TYPES[it.type] || 'Sujet', it.theme || '', (it.intervenants || []).join(', '), it.urgency === 'urgent' ? 'Urgent' : 'Normal', it.title || '', it.notes || '', isoToDate(it.date), it.link || ''])
+            });
+            // 4 bis. Diffusions (documents diffusés et leurs VISA)
+            sheets.push({
+                name: 'Diffusions',
+                cols: [['Projet', 's', 20], ['Type de document', 's', 16], ['N°', 's', 8], ['Nom', 's', 40], ['Zone', 's', 12], ['Indice', 's', 7], ['Date diffusion', 'date', 12], ['VISA Archi', 's', 16], ['VISA BET', 's', 16], ['VISA BC', 's', 16], ['Précisions', 's', 40], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.type === 'diffusion')
+                    .sort((a, b) => String(a.project || '').localeCompare(String(b.project || ''), 'fr') || String(a.docType || '').localeCompare(String(b.docType || ''), 'fr') || String(a.numero || '').localeCompare(String(b.numero || ''), 'fr', { numeric: true }))
+                    .map(it => [it.project || '', it.docType || '', it.numero || '', it.title || '', it.zone || '', it.indice || '', isoToDate(it.date), (it.visas || {}).archi || 'NC', (it.visas || {}).bet || 'NC', (it.visas || {}).bc || 'NC', it.notes || '', it.link || ''])
+            });
+
+            // 5. Dépenses depuis le début : une ligne par dépense, une colonne par exercice
+            const starts = expenses.map(expStart).filter(Boolean).sort();
+            const fys = [];
+            if (starts.length) for (let y = fyOf(starts[0]); y <= fyOf(nowYM()); y++) fys.push(y);
+            const fyMonths = y => Array.from({ length: 12 }, (_, i) => ymAdd(`${y}-04`, i));
+            const KIND = { pro: 'Pro', properso: 'Pro/perso', loyer: 'Loyer' };
+            const expRows = expenses.map(e => {
+                const per = fys.map(y => fyMonths(y).reduce((a, m) => a + expCost(e, m), 0));
+                return [e.category || '', e.title || '', KIND[expKind(e)], e.type === 'mensuel' ? 'Mensuelle' : (isRec(e) ? 'Annuelle' : 'Ponctuelle'), isoToDate(e.date), expEnd(e) ? monthLabel(expEnd(e)) : '', parseFloat(e.amountHT) || 0, e.priceMode === 'ttc' ? 'TTC' : 'HT', ...per, per.reduce((a, v) => a + v, 0)];
+            }).sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'fr') || String(a[1]).localeCompare(String(b[1]), 'fr'));
+            if (expRows.length) {
+                const totals = fys.map((_, i) => expRows.reduce((a, r) => a + (r[8 + i] || 0), 0));
+                expRows.push({ bold: true, cells: ['TOTAL', '', '', '', null, '', null, '', ...totals, totals.reduce((a, v) => a + v, 0)] });
+            }
+            sheets.push({
+                name: 'Dépenses',
+                cols: [['Catégorie', 's', 18], ['Intitulé', 's', 28], ['Nature', 's', 10], ['Récurrence', 's', 11], ['Début', 'date', 11], ['Fin', 's', 11], ['Montant saisi', 'eur', 12], ['HT/TTC', 's', 7], ...fys.map(y => [`Ex. ${y}-${String(y + 1).slice(2)}`, 'eur', 12]), ['Total', 'eur', 13]],
+                rows: expRows
+            });
+
+            // 6. Facturation et paiements
+            const delay = Number.isFinite(parseInt(budget.invoiceDelayDays, 10)) ? parseInt(budget.invoiceDelayDays, 10) : 30;
+            const endMode = budget.invoiceDelayMode === 'end';
+            const dueOf = m => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo, 0); d.setDate(d.getDate() + delay); return endMode ? new Date(d.getFullYear(), d.getMonth() + 1, 0) : d; };
+            const today = new Date(); today.setHours(0, 0, 0, 0);
+            const invRows = [];
+            Object.keys(billed || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort().forEach(m => Object.entries(billed[m] || {}).forEach(([p, v]) => {
+                const amount = parseFloat(v) || 0; if (amount <= 0) return;
+                const st = invStatus[`${m}||${p}`] || {};
+                const due = isoToDate(st.due) || dueOf(m);
+                const late = st.paid ? null : Math.floor((today - due) / 86400000);
+                invRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, (fin[p] || {}).client || '', p, amount, due, st.paid ? 'Oui' : 'Non', isoToDate(st.paidDate), late > 0 ? late : null, st.note || '']);
+            }));
+            if (invRows.length) invRows.push({ bold: true, cells: ['TOTAL', '', '', '', invRows.reduce((a, r) => a + r[4], 0), null, '', null, null, ''] });
+            sheets.push({
+                name: 'Facturation',
+                cols: [['Mois facturé (fin)', 'date', 13], ['Exercice', 's', 10], ['Client', 's', 18], ['Projet', 's', 22], ['Montant', 'eur', 12], ['Échéance', 'date', 11], ['Réglée', 's', 7], ['Réglée le', 'date', 11], ['Retard (j)', 'n', 9], ['Note', 's', 25]],
+                rows: invRows
+            });
+
+            // 7. Synthèse par projet
+            const doneByProj = {};
+            logs.forEach(l => { if (l && l.project && l.mainType !== 'Improductif') doneByProj[l.project] = (doneByProj[l.project] || 0) + logSecs(l) / 3600; });
+            const factByProj = {};
+            Object.values(billed || {}).forEach(mo => Object.entries(mo || {}).forEach(([p, v]) => { factByProj[p] = (factByProj[p] || 0) + (parseFloat(v) || 0); }));
+            const unpaidByProj = {};
+            invRows.forEach(r => { if (Array.isArray(r) && r[6] === 'Non') unpaidByProj[r[3]] = (unpaidByProj[r[3]] || 0) + r[4]; });
+            const STATUS = { en_cours: 'En cours', a_venir: 'À venir', termine: 'Terminé' };
+            sheets.push({
+                name: 'Projets',
+                cols: [['Projet', 's', 22], ['Client', 's', 18], ['Statut', 's', 9], ['CA vendu', 'eur', 12], ['CA facturé', 'eur', 12], ['Reste à facturer', 'eur', 13], ['Non encaissé', 'eur', 12], ['H prévues', 'h', 10], ['H faites', 'h', 10], ['H restantes', 'h', 11], ['Taux horaire (€/h)', 'eur', 13], ['Tâches à faire', 'n', 10], ['Suivi en attente', 'n', 11]],
+                rows: projects.map(p => {
+                    const f = fin[p] || {}, ca = parseFloat(f.caVendu) || 0, fa = factByProj[p] || 0, hp = parseFloat(f.tempsPrevuHours) || 0, hd = doneByProj[p] || 0;
+                    return [p, f.client || '', STATUS[f.status || 'en_cours'] || '', ca || null, fa, ca ? ca - fa : null, unpaidByProj[p] || 0, hp || null, hd, hp ? hp - hd : null, hd > 0 ? fa / hd : null,
+                        tasks.filter(t => t && !t.completed && t.mainCategory === 'projet' && t.project === p).length, (follow || []).filter(it => it && it.project === p && it.status !== 'resolved').length];
+                })
+            });
+            // 8. CA prévisionnel : % cumulé saisi dans Compta → CA et heures prévus du mois
+            const progress = readJSON('pwa_compta_progress_data', {});
+            const progMonths = Object.keys(progress || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort();
+            const prevRows = [];
+            const lastPct = {};
+            progMonths.forEach(m => Object.entries(progress[m] || {}).forEach(([p, raw]) => {
+                if (raw === '' || raw === null || raw === undefined || isNaN(parseFloat(raw))) return;
+                const pct = parseFloat(raw), before = lastPct[p] || 0, delta = Math.max(0, pct - before);
+                lastPct[p] = pct;
+                const f = fin[p] || {}, ca = parseFloat(f.caVendu) || 0, hp = parseFloat(f.tempsPrevuHours) || 0;
+                prevRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, f.client || '', p, pct / 100, delta / 100, delta / 100 * ca, delta / 100 * hp, parseFloat((billed[m] || {})[p]) || null]);
+            }));
+            prevRows.sort((a, b) => a[0] - b[0] || String(a[3]).localeCompare(String(b[3]), 'fr'));
+            if (prevRows.length) prevRows.push({ bold: true, cells: ['TOTAL', '', '', '', null, null, prevRows.reduce((a, r) => a + r[6], 0), prevRows.reduce((a, r) => a + r[7], 0), prevRows.reduce((a, r) => a + (r[8] || 0), 0)] });
+            sheets.push({
+                name: 'CA prévisionnel',
+                cols: [['Mois (fin)', 'date', 12], ['Exercice', 's', 10], ['Client', 's', 18], ['Projet', 's', 22], ['% cumulé', 'pct', 10], ['% du mois', 'pct', 10], ['CA prévu', 'eur', 12], ['H prévues', 'h', 10], ['CA facturé', 'eur', 12]],
+                rows: prevRows
+            });
+
+            // 9. Planning : heures prévues par semaine et par projet + capacité
+            const plan = readJSON('pwa_plan_charge', {});
+            const defCap = Number.isFinite(parseFloat(plan.defaultCapacity)) ? parseFloat(plan.defaultCapacity) : 30;
+            const holidays = y => {
+                const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f2 = Math.floor((b + 8) / 25), g = Math.floor((b - f2 + 1) / 3);
+                const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, mm = Math.floor((a + 11 * h + 22 * l) / 451);
+                const easter = new Date(y, Math.floor((h + l - 7 * mm + 114) / 31) - 1, ((h + l - 7 * mm + 114) % 31) + 1);
+                const iso = x => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+                const plus = n => { const x = new Date(easter); x.setDate(x.getDate() + n); return iso(x); };
+                return new Set([`${y}-01-01`, plus(1), `${y}-05-01`, `${y}-05-08`, plus(39), plus(50), `${y}-07-14`, `${y}-08-15`, `${y}-11-01`, `${y}-11-11`, `${y}-12-25`]);
+            };
+            const weekCap = w => {
+                const man = (plan.capacity || {})[w];
+                const mon = mondayOfWeek(w);
+                let off = 0, cg = 0;
+                for (let i = 0; i < 5 && mon; i++) {
+                    const d = new Date(mon); d.setDate(mon.getDate() + i);
+                    const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+                    if (holidays(d.getFullYear()).has(iso)) { off += 1; continue; }
+                    const v = Math.min(1, parseFloat(((monthFin[iso.slice(0, 7)] || {}).dailyConges || {})[iso]) || 0);
+                    off += v; cg += v;
+                }
+                const auto = Math.round(defCap * Math.max(0, 5 - off) / 5 * 2) / 2;
+                return { cap: man !== undefined && man !== null && man !== '' && !isNaN(parseFloat(man)) ? parseFloat(man) : auto, manual: man !== undefined && man !== null && man !== '', cg };
+            };
+            const taskName = Object.fromEntries(tasks.map(t => [String(t.id), t.text || '']));
+            const planRows = [];
+            Object.keys(plan.alloc || {}).filter(w => /^\d{4}-W\d{2}$/.test(w)).sort().forEach(w => {
+                const wk = plan.alloc[w] || {};
+                const tot = Object.values(wk).reduce((a, c) => a + (parseFloat((c || {}).h) || 0), 0);
+                const wc = weekCap(w);
+                Object.entries(wk).forEach(([p, c]) => {
+                    if (!c) return;
+                    planRows.push([mondayOfWeek(w), weekLabel(w), p === '__admin' ? 'Administratif / autre' : p, parseFloat(c.h) || 0, tot, wc.cap, wc.manual ? 'Manuelle' : 'Auto', wc.cg || null,
+                        (c.types || []).join(', '), (c.tasks || []).map(id => taskName[String(id)]).filter(Boolean).join(' ; '), c.note || '']);
+                });
+            });
+            sheets.push({
+                name: 'Planning',
+                cols: [['Lundi', 'date', 11], ['Semaine', 's', 10], ['Projet', 's', 22], ['H prévues', 'h', 10], ['Total semaine', 'h', 11], ['Capacité (h)', 'h', 11], ['Capacité saisie', 's', 12], ['Congés (j)', 'n', 9], ['Types de tâche', 's', 18], ['Tâches prévues', 's', 35], ['Note', 's', 30]],
+                rows: planRows
+            });
+
+            // 10. Tâches terminées
+            sheets.push({
+                name: 'Tâches terminées',
+                cols: [['Terminée le', 'date', 12], ['Projet / catégorie', 's', 22], ['Sous-catégories', 's', 16], ['Tâche', 's', 40], ['Deadline', 's', 10], ['Commentaire', 's', 40]],
+                rows: tasks.filter(t => t && t.completed).sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')))
+                    .map(t => [isoToDate(t.completedAt), t.mainCategory === 'projet' ? (t.project || 'Projet') : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'), (t.subCategories || []).join(', '), t.text || '', weekLabel(t.deadlineWeek), t.comment || ''])
+            });
+
+            // 11. Suivi résolu
+            sheets.push({
+                name: 'Suivi résolu',
+                cols: [['Résolu le', 'date', 11], ['Date demande', 'date', 12], ['Délai (j)', 'n', 8], ['Projet', 's', 20], ['Type', 's', 10], ['Thème', 's', 16], ['Intervenants', 's', 20], ['Intitulé', 's', 40], ['Précisions', 's', 45], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.status === 'resolved')
+                    .sort((a, b) => String(b.resolvedDate || '').localeCompare(String(a.resolvedDate || '')))
+                    .map(it => { const r = isoToDate(it.resolvedDate), d = isoToDate(it.date); return [r, d, r && d ? Math.round((r - d) / 86400000) : null, it.project || '', TYPES[it.type] || 'Sujet', it.theme || '', (it.intervenants || []).join(', '), it.title || '', it.notes || '', it.link || '']; })
+            });
+            return sheets;
+        }
+
+        // ===================== Écriture .xlsx (sans librairie externe) =====================
+        const xmlEsc = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+        const colName = i => { let s = ''; i++; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
+        const excelDate = d => (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(1899, 11, 30)) / 86400000;
+        // styles : 0 normal · 1 en-tête · 2 date · 3 euro · 4 heures · 5 entier · 6 total texte · 7 total euro · 8 total heures
+        const STYLE = { s: 0, date: 2, eur: 3, h: 4, n: 5, pct: 9 };
+        const STYLE_BOLD = { s: 6, date: 6, eur: 7, h: 8, n: 8, pct: 8 };
+        function sheetXml(sh) {
+            const cols = sh.cols;
+            let rowsXml = `<row r="1">${cols.map((c, i) => `<c r="${colName(i)}1" t="inlineStr" s="1"><is><t xml:space="preserve">${xmlEsc(c[0])}</t></is></c>`).join('')}</row>`;
+            sh.rows.forEach((row, ri) => {
+                const r = ri + 2;
+                const bold = !Array.isArray(row) && row.bold;
+                const cells = Array.isArray(row) ? row : row.cells;
+                rowsXml += `<row r="${r}">` + cells.map((v, ci) => {
+                    if (v === null || v === undefined || v === '') return '';
+                    const kind = (cols[ci] || [])[1] || 's';
+                    const ref = `${colName(ci)}${r}`;
+                    const st = (bold ? STYLE_BOLD : STYLE)[kind] ?? 0;
+                    if (v instanceof Date) return isNaN(v) ? '' : `<c r="${ref}" s="${bold ? 6 : 2}"><v>${excelDate(v)}</v></c>`;
+                    if (typeof v === 'number') return isFinite(v) ? `<c r="${ref}" s="${st}"><v>${kind === 'pct' ? Math.round(v * 10000) / 10000 : Math.round(v * 100) / 100}</v></c>` : '';
+                    return `<c r="${ref}" t="inlineStr" s="${bold ? 6 : 0}"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+                }).join('') + '</row>';
+            });
+            const lastRef = `${colName(cols.length - 1)}${Math.max(1, sh.rows.length + 1)}`;
+            return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<cols>${cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c[2] || 12}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${rowsXml}</sheetData>
+${sh.rows.length ? `<autoFilter ref="A1:${lastRef}"/>` : ''}
+</worksheet>`;
+        }
+        function workbookFiles(sheets) {
+            const files = {};
+            const names = sheets.map(s => s.name.replace(/[\\\/\?\*\[\]:]/g, '-').slice(0, 31));
+            files['[Content_Types].xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`;
+            files['_rels/.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
+            files['xl/workbook.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((n, i) => `<sheet name="${xmlEsc(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`;
+            files['xl/_rels/workbook.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+            files['xl/styles.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0\\ &quot;€&quot;"/><numFmt numFmtId="165" formatCode="0.0"/><numFmt numFmtId="166" formatCode="dd/mm/yyyy"/></numFmts>
+<fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="10">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="164" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="165" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+            sheets.forEach((s, i) => { files[`xl/worksheets/sheet${i + 1}.xml`] = sheetXml(s); });
+            return files;
+        }
+        // ZIP « stocké » (sans compression) : lisible par Excel, LibreOffice, Numbers
+        const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+        const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+        function zip(files) {
+            const enc = new TextEncoder();
+            const now = new Date();
+            const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+            const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+            const parts = [], central = [];
+            let offset = 0;
+            Object.entries(files).forEach(([name, text]) => {
+                const nameB = enc.encode(name), data = enc.encode(text), crc = crc32(data);
+                const h = new DataView(new ArrayBuffer(30));
+                h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+                h.setUint16(10, dosTime, true); h.setUint16(12, dosDate, true); h.setUint32(14, crc, true);
+                h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nameB.length, true); h.setUint16(28, 0, true);
+                parts.push(new Uint8Array(h.buffer), nameB, data);
+                const c = new DataView(new ArrayBuffer(46));
+                c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+                c.setUint16(12, dosTime, true); c.setUint16(14, dosDate, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+                c.setUint16(28, nameB.length, true); c.setUint16(30, 0, true); c.setUint16(32, 0, true); c.setUint16(34, 0, true); c.setUint16(36, 0, true); c.setUint32(38, 0, true); c.setUint32(42, offset, true);
+                central.push(new Uint8Array(c.buffer), nameB);
+                offset += 30 + nameB.length + data.length;
+            });
+            const cdSize = central.reduce((a, b) => a + b.length, 0);
+            const end = new DataView(new ArrayBuffer(22));
+            end.setUint32(0, 0x06054b50, true); end.setUint16(8, Object.keys(files).length, true); end.setUint16(10, Object.keys(files).length, true);
+            end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+            return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        }
+
+        function buildBlob() { return zip(workbookFiles(buildSheets())); }
+        // Enregistre dans le dossier lié (si autorisé), sinon télécharge
+        async function save(dirHandle) {
+            const blob = buildBlob();
+            if (dirHandle && dirHandle.queryPermission) {
+                try {
+                    if (await dirHandle.queryPermission({ mode: 'readwrite' }) === 'granted') {
+                        const fh = await dirHandle.getFileHandle(fileName(), { create: true });
+                        const w = await fh.createWritable(); await w.write(blob); await w.close();
+                        return 'dossier';
+                    }
+                } catch (e) { console.warn('Export Excel (dossier) :', e); }
+            }
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = fileName();
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 3000);
+            return 'téléchargement';
+        }
+        window.PWAExcelExport = { buildSheets, buildBlob, save, fileName };
+    })();
+    </script>
+    <!-- ===== Sauvegarde automatique quotidienne (identique sur toutes les pages) ===== -->
+    <script>
+    (function () {
+        if (window.PWAAutoBackup) return;
+        const SET_KEY = 'autobackup_settings', LAST_KEY = 'autobackup_last', LOCK_KEY = 'autobackup_lock', INFO_KEY = 'autobackup_info';
+        const IDB_DB = 'EspaceTravailBackupDB', IDB_STORE = 'handles', IDB_KEY = 'defaultSauvegardeDirHandle';
+        const pad = n => String(n).padStart(2, '0');
+        const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+        const fileName = () => { const d = new Date(); return `sauvegarde_${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.json`; };
+        function getSettings() {
+            let s = {};
+            try { s = JSON.parse(localStorage.getItem(SET_KEY) || 'null') || {}; } catch (e) { s = {}; }
+            return { enabled: s.enabled !== false, time: /^\d{2}:\d{2}$/.test(s.time || '') ? s.time : '11:00', silent: s.silent === true };
+        }
+        function saveSettings(s) {
+            const cur = getSettings();
+            localStorage.setItem(SET_KEY, JSON.stringify({ enabled: s.enabled !== undefined ? !!s.enabled : cur.enabled, time: /^\d{2}:\d{2}$/.test(s.time || '') ? s.time : cur.time, silent: s.silent !== undefined ? !!s.silent : cur.silent }));
+        }
+        function getLastInfo() { try { return JSON.parse(localStorage.getItem(INFO_KEY) || 'null'); } catch (e) { return null; } }
+        // Même contenu que le bouton disquette de l'accueil : tout le stockage local
+        function dump() {
+            const out = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k === LOCK_KEY) continue;
+                const v = localStorage.getItem(k);
+                try { out[k] = JSON.parse(v); } catch (e) { out[k] = v; }
+            }
+            delete out.__export_at; out.__export_at = new Date().toISOString();
+            return JSON.stringify(out, null, 2);
+        }
+        // Dossier « sauvegarde » lié depuis l'accueil (clic droit sur la disquette)
+        function getHandle() {
+            return new Promise(resolve => {
+                if (!window.indexedDB) return resolve(null);
+                let req;
+                try { req = indexedDB.open(IDB_DB, 1); } catch (e) { return resolve(null); }
+                req.onupgradeneeded = e => { const db = e.target.result; if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE); };
+                req.onerror = () => resolve(null);
+                req.onsuccess = () => {
+                    try {
+                        const g = req.result.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(IDB_KEY);
+                        g.onsuccess = () => resolve(g.result || null);
+                        g.onerror = () => resolve(null);
+                    } catch (e) { resolve(null); }
+                };
+            });
+        }
+        async function writeToFolder(handle, text, allowPrompt) {
+            if (!handle || !handle.queryPermission) return false;
+            let perm = await handle.queryPermission({ mode: 'readwrite' });
+            if (perm !== 'granted' && allowPrompt) perm = await handle.requestPermission({ mode: 'readwrite' });
+            if (perm !== 'granted') return false;
+            const fh = await handle.getFileHandle(fileName(), { create: true });
+            const w = await fh.createWritable();
+            await w.write(text);
+            await w.close();
+            return true;
+        }
+        function download(text) {
+            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+            const a = document.createElement('a');
+            a.href = url; a.download = fileName();
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        }
+        function markDone(how, folder) {
+            localStorage.setItem(LAST_KEY, todayStr());
+            localStorage.setItem(INFO_KEY, JSON.stringify({ at: new Date().toISOString(), how, folder: folder || '', file: fileName() }));
+            try { window.dispatchEvent(new CustomEvent('autobackup-done')); } catch (e) {}
+        }
+        function notify(msg, isError) {
+            const el = document.createElement('div');
+            el.textContent = msg;
+            el.style.cssText = `position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:9999;padding:9px 16px;border-radius:12px;font:600 12px system-ui,sans-serif;color:#fff;background:${isError ? '#e11d48' : '#059669'};box-shadow:0 8px 24px rgba(0,0,0,.2);max-width:90vw;text-align:center`;
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 4500);
+        }
+        let bannerShown = false;
+        function showPermissionBanner() {
+            if (bannerShown || document.getElementById('autobackup-banner')) return;
+            bannerShown = true;
+            const b = document.createElement('div');
+            b.id = 'autobackup-banner';
+            b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9998;background:#1e1b4b;color:#fff;border-radius:14px;padding:12px 14px;font:500 12px system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.25);max-width:320px';
+            b.innerHTML = '<div style="font-weight:800;margin-bottom:4px">💾 Sauvegarde automatique du jour</div><div style="opacity:.85;margin-bottom:8px">Le navigateur demande d\'autoriser à nouveau l\'accès au dossier « sauvegarde ».</div><div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap"><button type="button" data-a="silent" title="Ne plus demander : la sauvegarde sera téléchargée automatiquement dans le dossier Téléchargements" style="background:transparent;color:#a5b4fc;border:0;padding:4px 6px;font-weight:700;cursor:pointer;text-decoration:underline">Ne plus demander</button><button type="button" data-a="later" style="background:transparent;color:#c7d2fe;border:1px solid #6366f1;border-radius:8px;padding:4px 10px;font-weight:700;cursor:pointer">Plus tard</button><button type="button" data-a="go" style="background:#6366f1;color:#fff;border:0;border-radius:8px;padding:4px 12px;font-weight:800;cursor:pointer">Sauvegarder</button></div>';
+            b.addEventListener('click', async e => {
+                const a = e.target && e.target.dataset && e.target.dataset.a;
+                if (a === 'later') b.remove();
+                if (a === 'silent') { saveSettings({ silent: true }); b.remove(); await run(false); }
+                if (a === 'go') { b.remove(); await run(true); }
+            });
+            document.body.appendChild(b);
+        }
+        // manual = true : clic de l'utilisateur (le navigateur peut alors demander l'autorisation)
+        async function run(manual) {
+            const text = dump();
+            let handle = null;
+            try { handle = await getHandle(); } catch (e) { handle = null; }
+            if (handle && handle.queryPermission) {
+                try {
+                    if (await writeToFolder(handle, text, !!manual)) {
+                        try { if (window.PWAExcelExport) await window.PWAExcelExport.save(handle); } catch (e) { console.warn('Export Excel :', e); }
+                        markDone('dossier', handle.name);
+                        notify(`Sauvegarde automatique enregistrée : ${handle.name}/${fileName()}`);
+                        return true;
+                    }
+                } catch (e) { console.warn('Sauvegarde automatique (dossier) :', e); }
+                // Mode « sans demander » : téléchargement direct dans Téléchargements, sans fenêtre
+                if (!manual && !getSettings().silent) { showPermissionBanner(); return false; }
+                if (manual === true) { notify("Accès au dossier refusé : sauvegarde téléchargée à la place", true); }
+            }
+            // Aucun dossier lié (ou accès refusé) : téléchargement du fichier
+            download(text);
+            try { if (window.PWAExcelExport) setTimeout(() => window.PWAExcelExport.save(null), 600); } catch (e) { console.warn('Export Excel :', e); }
+            markDone('téléchargement');
+            notify(`Sauvegarde automatique téléchargée : ${fileName()}`);
+            return true;
+        }
+        function isDue() {
+            const s = getSettings();
+            if (!s.enabled) return false;
+            if (localStorage.getItem(LAST_KEY) === todayStr()) return false;
+            const now = new Date();
+            const [h, m] = s.time.split(':').map(Number);
+            return now.getHours() * 60 + now.getMinutes() >= h * 60 + m;
+        }
+        let running = false;
+        async function check() {
+            if (running || !isDue()) return;
+            // Un seul onglet à la fois (verrou de 2 minutes)
+            const lock = parseInt(localStorage.getItem(LOCK_KEY) || '0', 10);
+            if (Date.now() - lock < 120000) return;
+            localStorage.setItem(LOCK_KEY, String(Date.now()));
+            running = true;
+            try { await run(false); } catch (e) { console.warn('Sauvegarde automatique :', e); } finally { running = false; }
+        }
+        window.PWAAutoBackup = { runNow: () => run(true), getSettings, saveSettings, getLastInfo, check };
+        setTimeout(check, 2500);
+        setInterval(check, 60000);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    })();
+    </script>
+</body>
+</html>

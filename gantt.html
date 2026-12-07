@@ -1,0 +1,1284 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- ===== Mode consultation (téléphone, lecture seule) : actif uniquement sur *.github.io ou avec ?lecture=1 ===== -->
+    <script>
+    (function () {
+        var forced = /[?&]lecture=1/.test(location.search);
+        try { if (forced) sessionStorage.setItem('pwa_ro_forced', '1'); forced = forced || sessionStorage.getItem('pwa_ro_forced') === '1'; } catch (e) {}
+        if (!/\.github\.io$/i.test(location.hostname) && !forced) return;
+        window.PWA_READONLY = true;
+        var S = Storage.prototype, oSet = S.setItem, oGet = S.getItem, oRem = S.removeItem, oClr = S.clear;
+        var importing = false, lastGesture = 0, lastToast = 0;
+        // Réglages d'affichage (filtres, tris, onglets…) : autorisés. Tout le reste (données) : bloqué.
+        var UI_RE = /(_ui|_filters?|_sort|_view|_nav_|_selected|_selection|_tab|_collapsed|_mode|_granularity|_visible|_last_category|_show_|_stats_|_offset|_zoom|^pwa_ro_)/;
+        function allowed(k) { return importing || UI_RE.test(String(k)); }
+        function blocked() {
+            if (Date.now() - lastGesture > 3000 || Date.now() - lastToast < 2500) return;
+            lastToast = Date.now();
+            var t = document.createElement('div');
+            t.textContent = '🔒 Lecture seule : modification non enregistrée';
+            t.style.cssText = 'position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#be123c;color:#fff;font:700 13px system-ui,sans-serif;padding:9px 16px;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.25)';
+            (document.body || document.documentElement).appendChild(t);
+            setTimeout(function () { t.remove(); }, 2600);
+        }
+        S.setItem = function (k, v) { if (this === window.localStorage && !allowed(k)) { blocked(); return; } return oSet.apply(this, arguments); };
+        S.removeItem = function (k) { if (this === window.localStorage && !allowed(k)) { blocked(); return; } return oRem.apply(this, arguments); };
+        S.clear = function () { if (this === window.localStorage && !importing) { blocked(); return; } return oClr.apply(this, arguments); };
+        // Sauvegarde automatique et accès aux dossiers : coupés sur le téléphone
+        S.getItem = function (k) { if (this === window.localStorage && k === 'autobackup_settings') return '{"enabled":false}'; return oGet.apply(this, arguments); };
+        try { window.showDirectoryPicker = undefined; } catch (e) {}
+        ['pointerdown', 'keydown', 'change', 'input', 'drop'].forEach(function (ev) { window.addEventListener(ev, function () { lastGesture = Date.now(); }, true); });
+
+        // Vue « ordinateur » optionnelle (page entière, zoom avec deux doigts)
+        var desktop = oGet.call(localStorage, 'pwa_ro_desktop') === '1';
+        if (desktop) { var vp = document.querySelector('meta[name="viewport"]'); if (vp) vp.setAttribute('content', 'width=1280'); }
+
+        var css = document.createElement('style');
+        css.textContent = '#pwa-ro-bar{position:fixed;left:8px;bottom:8px;z-index:2147483646;display:flex;align-items:center;gap:6px;background:#0f172a;color:#fff;font:600 11px system-ui,sans-serif;padding:6px 8px 6px 10px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.3);max-width:calc(100vw - 16px)}'
+            + '#pwa-ro-bar button{background:#334155;color:#fff;border:0;border-radius:999px;padding:4px 9px;font:700 11px system-ui,sans-serif;cursor:pointer}'
+            + '#pwa-ro-bar button.p{background:#6366f1}'
+            + '#pwa-ro-load{position:fixed;inset:0;z-index:2147483647;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif}'
+            + '#pwa-ro-load .c{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:22px;max-width:420px;box-shadow:0 10px 30px rgba(15,23,42,.08);color:#0f172a}'
+            + '#pwa-ro-load h1{font-size:18px;font-weight:800;margin:0 0 8px}#pwa-ro-load p{font-size:13px;color:#475569;margin:0 0 10px;line-height:1.45}'
+            + '#pwa-ro-load label{display:block;text-align:center;background:#6366f1;color:#fff;font-weight:800;font-size:14px;padding:12px;border-radius:12px;cursor:pointer;margin-top:14px}'
+            + '#pwa-ro-load .err{color:#be123c;font-weight:700;font-size:12px;margin-top:10px}'
+            /* Boutons d'écriture masqués (sauvegarde, import, suppression, glisser-déposer) */
+            + 'button:has(> i.fa-floppy-disk),button:has(> i.fa-file-import),button:has(> i.fa-trash),button:has(> i.fa-trash-can),button:has(> i.fa-trash-alt),#autobackup-status-line,#autobackup-banner,#fp-bulk{display:none!important}';
+        document.documentElement.appendChild(css);
+
+        function fmt(iso) {
+            var d = new Date(iso); if (isNaN(d)) return '?';
+            var p = function (n) { return String(n).padStart(2, '0'); };
+            return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' à ' + p(d.getHours()) + 'h' + p(d.getMinutes());
+        }
+        function meta() { try { return JSON.parse(oGet.call(localStorage, 'pwa_ro_meta') || 'null'); } catch (e) { return null; } }
+
+        function importFile(file, errEl) {
+            var r = new FileReader();
+            r.onload = function () {
+                var data;
+                try { data = JSON.parse(r.result); } catch (e) { errEl.textContent = 'Ce fichier n\'est pas une sauvegarde valide (.json).'; return; }
+                if (data && data.data && typeof data.data === 'object' && !Array.isArray(data.data) && !data.pwa_task_manager_data) data = data.data;
+                if (!data || typeof data !== 'object' || !Object.keys(data).some(function (k) { return /^pwa_/.test(k); })) { errEl.textContent = 'Ce fichier ne contient pas de données de l\'application. Choisissez un fichier sauvegarde_AAAA.MM.JJ.json.'; return; }
+                var at = data.__export_at;
+                if (!at) { var m = /(\d{4})\.(\d{2})\.(\d{2})/.exec(file.name); at = m ? new Date(+m[1], +m[2] - 1, +m[3], 12).toISOString() : new Date(file.lastModified || Date.now()).toISOString(); }
+                var keepDesktop = oGet.call(localStorage, 'pwa_ro_desktop');
+                importing = true;
+                try {
+                    oClr.call(localStorage);
+                    Object.keys(data).forEach(function (k) {
+                        if (/^autobackup_|^__/.test(k)) return;
+                        var v = data[k];
+                        oSet.call(localStorage, k, typeof v === 'string' ? v : JSON.stringify(v));
+                    });
+                    oSet.call(localStorage, 'pwa_ro_meta', JSON.stringify({ at: at, exact: !!data.__export_at, file: file.name, loaded: new Date().toISOString() }));
+                    if (keepDesktop) oSet.call(localStorage, 'pwa_ro_desktop', keepDesktop);
+                } catch (e) { importing = false; errEl.textContent = 'Erreur de chargement : ' + e.message; return; }
+                location.reload();
+            };
+            r.onerror = function () { errEl.textContent = 'Lecture du fichier impossible.'; };
+            r.readAsText(file);
+        }
+        function showLoader(canClose) {
+            var old = document.getElementById('pwa-ro-load'); if (old) old.remove();
+            var w = document.createElement('div'); w.id = 'pwa-ro-load';
+            w.innerHTML = '<div class="c"><h1>📱 Consultation en lecture seule</h1>'
+                + '<p>Chargez la dernière sauvegarde de l\'ordinateur. Les données restent sur ce téléphone et ne sont jamais renvoyées vers l\'ordinateur.</p>'
+                + '<p>Dans le sélecteur : <b>☰ → Drive</b> → dossier <b>sauvegarde</b> → fichier <b>sauvegarde_AAAA.MM.JJ.json</b> le plus récent.</p>'
+                + '<label>Choisir la sauvegarde<input type="file" style="display:none"></label>'
+                + (canClose ? '<p style="text-align:center;margin-top:12px"><a href="#" data-x style="color:#6366f1;font-weight:700;font-size:13px">Annuler</a></p>' : '')
+                + '<div class="err"></div></div>';
+            document.body.appendChild(w);
+            var err = w.querySelector('.err');
+            w.querySelector('input').addEventListener('change', function (e) { var f = e.target.files && e.target.files[0]; if (f) importFile(f, err); });
+            var x = w.querySelector('[data-x]'); if (x) x.addEventListener('click', function (e) { e.preventDefault(); w.remove(); });
+        }
+        function showBar(m) {
+            var b = document.createElement('div'); b.id = 'pwa-ro-bar';
+            var age = (Date.now() - new Date(m.at).getTime()) / 86400000;
+            var when = m.exact ? fmt(m.at) : fmt(m.at).split(' à ')[0];
+            b.innerHTML = '<span>🔒 Lecture seule · données du <b style="color:' + (age > 2 ? '#fda4af' : '#a7f3d0') + '">' + when + '</b></span>'
+                + '<button type="button" class="p" data-a="u">Mettre à jour</button>'
+                + '<button type="button" data-a="v">' + (desktop ? 'Vue mobile' : 'Vue PC') + '</button>';
+            document.body.appendChild(b);
+            b.addEventListener('click', function (e) {
+                var a = e.target.getAttribute && e.target.getAttribute('data-a');
+                if (a === 'u') showLoader(true);
+                if (a === 'v') { oSet.call(localStorage, 'pwa_ro_desktop', desktop ? '0' : '1'); location.reload(); }
+            });
+        }
+        function init() {
+            if (window.top !== window.self || /[?&]embed=/.test(location.search)) return; // fenêtres intégrées : rien à afficher
+            var m = meta();
+            if (!m) showLoader(false); else showBar(m);
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+    })();
+    </script>
+    <title>Planning</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body { background-color: #f8fafc; font-family: 'Inter', sans-serif; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+        /* Grille du plan de charge */
+        #pc-table { border-collapse: separate; border-spacing: 0; }
+        #pc-table th, #pc-table td { border-bottom: 1px solid #eef0f3; border-right: 1px solid #f1f5f9; }
+        #pc-table .sticky-col { position: sticky; left: 0; z-index: 5; background: #fff; box-shadow: 1px 0 0 #e5e7eb; }
+        #pc-table thead th { position: sticky; top: 0; z-index: 6; background: #f8fafc; }
+        #pc-table thead th.sticky-col { z-index: 8; background: #f8fafc; }
+        #pc-table .cur-week { background: #eef2ff !important; }
+        #pc-table .past-week { background: #fafafa; }
+        .pc-input { display: block; width: 46px; margin: 0 auto; text-align: center; font-family: ui-monospace, monospace; font-weight: 800; font-size: 13px; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px 2px; outline: none; color: #111827; }
+        .pc-input:hover { border-color: #d1d5db; background: #fff; }
+        .pc-input:focus { border-color: #6366f1; background: #fff; box-shadow: 0 0 0 2px #e0e7ff; }
+        .pc-input::placeholder { color: #d1d5db; font-weight: 600; }
+        .pc-input.cap-input::placeholder { color: #111827; font-weight: 800; opacity: 1; }
+        #pc-table th.chart-cell { background: #fff !important; }
+        .pc-input.pc-small { width: 40px; margin: 0; }
+        /* zone de saisie des heures prévues : bien visible */
+        .pc-input.plan-input { width: 44px; margin: 0; font-size: 11px; color: #1d4ed8; background: #eff6ff; border-color: #bfdbfe; padding: 2px; }
+        .pc-input.plan-input:hover { background: #dbeafe; border-color: #93c5fd; }
+        .pc-input.plan-input:focus { background: #fff; border-color: #2563eb; box-shadow: 0 0 0 2px #dbeafe; }
+        .pc-input.plan-input::placeholder { color: #93c5fd; }
+        .num-done { font-family: ui-monospace, monospace; font-size: 11px; font-weight: 900; color: #059669; white-space: nowrap; }
+        .num-plan { font-family: ui-monospace, monospace; font-size: 11px; font-weight: 900; color: #1d4ed8; white-space: nowrap; }
+        .pc-input::-webkit-outer-spin-button, .pc-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        .pc-input[type=number] { -moz-appearance: textfield; }
+        .pc-cell { cursor: cell; }
+        .pc-cell.pc-sel { background: #e0e7ff !important; box-shadow: inset 0 0 0 2px #6366f1; }
+        .pc-cell .pc-detail-btn { opacity: 0; }
+        .pc-cell:hover .pc-detail-btn, .pc-cell .pc-detail-btn.has { opacity: 1; }
+    </style>
+</head>
+<body class="h-screen flex flex-col text-gray-800 overflow-hidden">
+
+    <!-- En-tête Desktop -->
+    <header class="bg-white shadow-sm px-4 sm:px-6 py-3 flex justify-between items-center z-10 relative border-b border-gray-200 flex-shrink-0">
+        <div class="flex items-center gap-3">
+            <div class="bg-blue-600 text-white p-2 rounded-lg shadow-sm"><i class="fa-solid fa-chart-gantt"></i></div>
+            <div>
+                <h1 class="text-base sm:text-xl font-bold text-gray-800">Planning</h1>
+                <p class="text-[10px] text-gray-400 font-medium hidden sm:block">Heures prévues par projet, semaine par semaine</p>
+            </div>
+        </div>
+        <nav class="hidden xl:flex items-center gap-0.5 absolute left-1/2 transform -translate-x-1/2" aria-label="Navigation principale">
+            <a href="index.html" title="Accueil" aria-label="Accueil" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-house text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Accueil</span></a>
+            <a href="timetracker.html" title="Saisie des heures" aria-label="Saisie des heures" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-stopwatch text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Saisie</span></a>
+            <a href="recap.html" title="Récap" aria-label="Récap" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-pie text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Récap</span></a>
+            <a href="comptabilite.html" title="Compta" aria-label="Compta" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calculator text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Compta</span></a>
+            <a href="projet.html" title="Fiche projet" aria-label="Fiche projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-folder-open text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Projet</span></a>
+            <a href="app.html" title="Tâches" aria-label="Tâches" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-list-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Tâches</span></a>
+            <a href="suivi.html" title="Suivi projet" aria-label="Suivi projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-clipboard-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Suivi</span></a>
+            <a href="gantt.html" title="Planning" aria-label="Planning" aria-current="page" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 bg-emerald-600 text-white shadow-sm"><i class="fa-solid fa-chart-gantt text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Planning</span></a>
+            <a href="semainier.html" title="Semainier" aria-label="Semainier" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calendar-days text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Semaine</span></a>
+            <a href="donnees_mois.html" title="Données mois" aria-label="Données mois" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-coins text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Mois</span></a>
+            <a href="details.html" title="Détails" aria-label="Détails" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-table-list text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Détails</span></a>
+        </nav>
+    </header>
+    <!-- Barre de Navigation Mobile Permanente -->
+    <nav class="xl:hidden bg-white border-b border-gray-200 px-3 py-1.5 flex items-center gap-0.5 overflow-x-auto whitespace-nowrap z-20 shadow-sm scrollbar-hide flex-shrink-0" aria-label="Navigation principale">
+        <a href="index.html" title="Accueil" aria-label="Accueil" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-house text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Accueil</span></a>
+        <a href="timetracker.html" title="Saisie des heures" aria-label="Saisie des heures" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-stopwatch text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Saisie</span></a>
+        <a href="recap.html" title="Récap" aria-label="Récap" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-pie text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Récap</span></a>
+        <a href="comptabilite.html" title="Compta" aria-label="Compta" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calculator text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Compta</span></a>
+        <a href="projet.html" title="Fiche projet" aria-label="Fiche projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-folder-open text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Projet</span></a>
+        <a href="app.html" title="Tâches" aria-label="Tâches" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-list-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Tâches</span></a>
+        <a href="suivi.html" title="Suivi projet" aria-label="Suivi projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-clipboard-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Suivi</span></a>
+        <a href="gantt.html" title="Planning" aria-label="Planning" aria-current="page" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 bg-emerald-600 text-white shadow-sm"><i class="fa-solid fa-chart-gantt text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Planning</span></a>
+        <a href="semainier.html" title="Semainier" aria-label="Semainier" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calendar-days text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Semaine</span></a>
+        <a href="donnees_mois.html" title="Données mois" aria-label="Données mois" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-coins text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Mois</span></a>
+        <a href="details.html" title="Détails" aria-label="Détails" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-table-list text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Détails</span></a>
+    </nav>
+
+    <main class="flex-1 flex flex-col p-3 sm:p-5 w-full max-w-[1600px] mx-auto overflow-hidden gap-3">
+
+        <!-- Choix des semaines (centré) -->
+        <div class="flex flex-wrap items-center justify-center gap-2 flex-shrink-0">
+            <div class="flex items-center h-9 bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
+                <button type="button" onclick="shiftRange(-4)" class="w-9 h-9 flex items-center justify-center text-gray-500 hover:text-indigo-600 hover:bg-gray-100" title="Reculer de 4 semaines"><i class="fa-solid fa-angles-left text-xs"></i></button>
+                <button type="button" onclick="shiftRange(-1)" class="w-9 h-9 flex items-center justify-center text-gray-500 hover:text-indigo-600 hover:bg-gray-100 border-l border-gray-100" title="Semaine précédente"><i class="fa-solid fa-chevron-left text-xs"></i></button>
+                <div id="pc-range-label" class="px-3 h-9 flex items-center border-x border-gray-200 text-xs font-black text-gray-800 whitespace-nowrap">—</div>
+                <button type="button" onclick="shiftRange(1)" class="w-9 h-9 flex items-center justify-center text-gray-500 hover:text-indigo-600 hover:bg-gray-100 border-r border-gray-100" title="Semaine suivante"><i class="fa-solid fa-chevron-right text-xs"></i></button>
+                <button type="button" onclick="shiftRange(4)" class="w-9 h-9 flex items-center justify-center text-gray-500 hover:text-indigo-600 hover:bg-gray-100" title="Avancer de 4 semaines"><i class="fa-solid fa-angles-right text-xs"></i></button>
+            </div>
+            <button type="button" onclick="goToday()" class="h-9 px-3.5 rounded-xl text-xs font-bold bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 shadow-sm flex items-center gap-1.5"><i class="fa-solid fa-calendar-day text-indigo-500"></i>Semaine actuelle</button>
+        </div>
+
+        <!-- Barre d'outils (centrée) -->
+        <div class="flex flex-wrap items-center justify-center gap-2 flex-shrink-0">
+            <select id="pc-nb-weeks" onchange="setNbWeeks(this.value)" class="h-9 px-3 rounded-xl text-xs font-bold bg-white border border-gray-200 text-gray-700 shadow-sm outline-none cursor-pointer" title="Nombre de semaines affichées">
+                <option value="8">8 semaines</option>
+                <option value="12">12 semaines</option>
+                <option value="16">16 semaines</option>
+                <option value="26">26 semaines</option>
+            </select>
+            <label class="h-9 px-3 rounded-xl text-xs font-bold bg-white border border-gray-200 text-gray-700 shadow-sm flex items-center gap-2" title="Capacité d'une semaine complète sans congé (modifiable)">
+                <i class="fa-solid fa-gauge-high text-indigo-500"></i>Capacité par défaut
+                <input type="number" id="pc-default-cap" min="0" max="80" step="0.5" onchange="setDefaultCapacity(this.value)" class="w-14 h-7 text-center font-mono font-black bg-indigo-50 border border-indigo-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500">
+                <span class="text-gray-400">h / sem.</span>
+            </label>
+            <label class="h-9 px-3 rounded-xl text-xs font-bold bg-white border border-gray-200 text-gray-600 shadow-sm flex items-center gap-2 cursor-pointer select-none">
+                <input type="checkbox" id="pc-show-done" onchange="setShowDone(this.checked)" class="w-4 h-4 accent-indigo-600">Projets terminés
+            </label>
+        </div>
+
+        <!-- Tableau -->
+        <div class="flex-1 overflow-auto bg-white rounded-xl shadow-sm border border-gray-200">
+            <table id="pc-table" class="text-xs min-w-full">
+                <thead id="pc-head"></thead>
+                <tbody id="pc-body"></tbody>
+                <tfoot id="pc-foot"></tfoot>
+            </table>
+        </div>
+    </main>
+
+    <!-- Détail d'une case : types de tâche, tâches prévues, note -->
+    <div id="pc-detail-modal" class="fixed inset-0 bg-gray-900 bg-opacity-50 hidden items-center justify-center z-50 px-4" onclick="if(event.target===this)closeDetail()">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[85vh] flex flex-col overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-gray-100 bg-indigo-50 flex justify-between items-center">
+                <div>
+                    <h3 class="text-sm font-bold text-indigo-950" id="pc-detail-title">Détail</h3>
+                    <p class="text-[11px] text-indigo-700/80" id="pc-detail-sub"></p>
+                </div>
+                <button onclick="closeDetail()" class="text-gray-400 hover:text-gray-700"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="p-5 space-y-4 overflow-y-auto text-xs">
+                <div>
+                    <label class="block font-bold text-gray-700 mb-1">Heures prévues</label>
+                    <input type="number" id="pc-detail-hours" min="0" step="0.5" class="w-28 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 font-mono font-black text-sm outline-none focus:ring-1 focus:ring-indigo-500">
+                </div>
+                <div>
+                    <label class="block font-bold text-gray-700 mb-1.5">Types de tâche prévus <span class="font-normal text-gray-400">(optionnel)</span></label>
+                    <div id="pc-detail-types" class="flex flex-wrap gap-1.5"></div>
+                </div>
+                <div id="pc-detail-tasks-block">
+                    <label class="block font-bold text-gray-700 mb-1">Tâches prévues <span class="font-normal text-gray-400">(tâches non terminées du projet)</span></label>
+                    <div id="pc-detail-tasks" class="max-h-40 overflow-y-auto bg-gray-50 border border-gray-200 rounded-lg p-1.5 space-y-0.5"></div>
+                </div>
+                <div>
+                    <label class="block font-bold text-gray-700 mb-1">Note</label>
+                    <input type="text" id="pc-detail-note" class="w-full bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 outline-none focus:ring-1 focus:ring-indigo-500" placeholder="Ex. : finir la note de calcul, envoyer les plans…">
+                </div>
+            </div>
+            <div class="px-5 py-3 bg-gray-50 border-t border-gray-100 flex justify-between gap-2">
+                <button onclick="clearDetail()" class="px-3 py-1.5 text-rose-600 hover:bg-rose-50 font-bold rounded-lg"><i class="fa-solid fa-eraser mr-1"></i>Vider la case</button>
+                <div class="flex gap-2">
+                    <button onclick="closeDetail()" class="px-3.5 py-1.5 bg-gray-200 hover:bg-gray-300 text-gray-700 font-bold rounded-lg">Annuler</button>
+                    <button onclick="saveDetail()" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg">Enregistrer</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Sélection multiple -->
+    <div id="pc-sel-bar" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-40 bg-white border border-indigo-200 shadow-xl rounded-2xl px-4 py-2.5 items-center gap-3 text-xs">
+        <span id="pc-sel-info" class="font-bold text-indigo-900"></span>
+        <input type="number" id="pc-sel-hours" min="0" step="0.5" placeholder="h" class="w-16 h-8 text-center font-mono font-black bg-indigo-50 border border-indigo-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500" onkeydown="if(event.key==='Enter')applySelection()">
+        <button type="button" onclick="applySelection()" class="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Appliquer</button>
+        <button type="button" onclick="applySelection(0)" class="h-8 px-3 rounded-lg bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 font-bold" title="Mettre 0 h"><i class="fa-solid fa-eraser"></i></button>
+        <button type="button" onclick="clearSelection()" class="h-8 px-3 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold">Annuler</button>
+    </div>
+
+    <!-- Deadlines d'une semaine -->
+    <div id="pc-dl-modal" class="fixed inset-0 bg-gray-900 bg-opacity-50 hidden items-center justify-center z-50 px-4" onclick="if(event.target===this)closeWeekDeadlines()">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[80vh] flex flex-col overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-gray-100 bg-rose-50 flex justify-between items-center">
+                <h3 class="text-sm font-bold text-rose-950 flex items-center gap-2"><i class="fa-solid fa-flag text-rose-500"></i><span id="pc-dl-title">Deadlines</span></h3>
+                <button onclick="closeWeekDeadlines()" class="text-gray-400 hover:text-gray-700"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div id="pc-dl-list" class="p-4 overflow-y-auto space-y-3 text-xs"></div>
+            <div class="px-5 py-3 bg-gray-50 border-t border-gray-100 flex justify-between items-center">
+                <a href="app.html" class="text-[11px] font-bold text-indigo-600 hover:underline"><i class="fa-solid fa-list-check mr-1"></i>Ouvrir les tâches</a>
+                <button onclick="closeWeekDeadlines()" class="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg text-xs">Fermer</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast" class="fixed bottom-6 right-6 bg-gray-900 text-white px-5 py-3 rounded-xl shadow-xl z-[60] text-xs font-semibold flex items-center gap-2 transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none">
+        <i id="toast-icon" class="fa-solid fa-circle-check text-emerald-400"></i>
+        <span id="toast-message">Action effectuée</span>
+    </div>
+
+    <script>
+        // ===================== DONNÉES =====================
+        const PLAN_KEY = 'pwa_plan_charge';
+        const PROJECTS_KEY = 'pwa_projects_data';
+        const PROJECT_FIN_KEY = 'pwa_project_financials';
+        const TASKS_KEY = 'pwa_task_manager_data';
+        const LOGS_KEY = 'pwa_time_logs';
+        const MONTH_FIN_KEY = 'pwa_month_financials';
+        const VIEW_KEY = 'pwa_plan_charge_view';
+        const ADMIN_ROW = '__admin';
+        const TASK_TYPES = ['Calcul', 'Détails', '2D EXE', '3D', 'PAC'];
+
+        const readJSON = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } };
+        const escapeHTML = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const fmtH = h => { const r = Math.round(h * 2) / 2; return (Number.isInteger(r) ? String(r) : r.toFixed(1).replace('.', ',')) + ' h'; };
+
+        let plan = { defaultCapacity: 30, capacity: {}, alloc: {} };
+        let view = { start: null, nbWeeks: 12, showDone: false, showReal: false };
+
+        function loadPlan() {
+            const p = readJSON(PLAN_KEY, {});
+            plan = {
+                defaultCapacity: Number.isFinite(parseFloat(p.defaultCapacity)) ? parseFloat(p.defaultCapacity) : 30,
+                capacity: (p.capacity && typeof p.capacity === 'object') ? p.capacity : {},
+                alloc: (p.alloc && typeof p.alloc === 'object') ? p.alloc : {}
+            };
+            const v = readJSON(VIEW_KEY, {});
+            view = { start: v.start || null, nbWeeks: [8, 12, 16, 26].includes(v.nbWeeks) ? v.nbWeeks : 12, showDone: !!v.showDone, showReal: !!v.showReal };
+            if (!view.start) view.start = addWeeks(weekOf(new Date()), -1);
+        }
+        function savePlan() { try { localStorage.setItem(PLAN_KEY, JSON.stringify(plan)); } catch (e) {} }
+        function saveView() { try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch (e) {} }
+
+        // ===================== SEMAINES (ISO) =====================
+        function weekOf(date) {
+            const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+            const day = d.getUTCDay() || 7;
+            d.setUTCDate(d.getUTCDate() + 4 - day);
+            const y0 = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+            const wk = Math.ceil(((d - y0) / 86400000 + 1) / 7);
+            return `${d.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
+        }
+        function mondayOf(w) {
+            const [y, n] = w.split('-W').map(Number);
+            const jan4 = new Date(y, 0, 4);
+            const mon = new Date(jan4);
+            mon.setDate(jan4.getDate() - ((jan4.getDay() + 6) % 7) + (n - 1) * 7);
+            return mon;
+        }
+        function addWeeks(w, k) { const m = mondayOf(w); m.setDate(m.getDate() + 7 * k); return weekOf(m); }
+        const isoDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const shortDate = d => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const weekLabel = w => `S${w.split('-W')[1]}`;
+
+        // Jours fériés (France métropolitaine)
+        const holidayCache = {};
+        function frenchHolidays(y) {
+            if (holidayCache[y]) return holidayCache[y];
+            const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+            const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+            const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+            const easter = new Date(y, month - 1, day);
+            const plus = n => { const x = new Date(easter); x.setDate(x.getDate() + n); return isoDay(x); };
+            const map = {};
+            [[`${y}-01-01`, "Jour de l'an"], [plus(1), 'Lundi de Pâques'], [`${y}-05-01`, 'Fête du Travail'], [`${y}-05-08`, 'Victoire 1945'], [plus(39), 'Ascension'], [plus(50), 'Lundi de Pentecôte'],
+             [`${y}-07-14`, 'Fête nationale'], [`${y}-08-15`, 'Assomption'], [`${y}-11-01`, 'Toussaint'], [`${y}-11-11`, 'Armistice'], [`${y}-12-25`, 'Noël']].forEach(([d2, n]) => map[d2] = n);
+            holidayCache[y] = map;
+            return map;
+        }
+
+        // Capacité automatique : capacité par défaut × jours ouvrés restants / 5 (congés de « Données mois » + fériés)
+        function weekAutoCapacity(w) {
+            const monthFin = readJSON(MONTH_FIN_KEY, {});
+            const mon = mondayOf(w);
+            let off = 0, conges = 0, feries = 0; const reasons = [];
+            for (let i = 0; i < 5; i++) {
+                const d = new Date(mon); d.setDate(mon.getDate() + i);
+                const key = isoDay(d), mk = key.slice(0, 7);
+                const hol = frenchHolidays(d.getFullYear())[key];
+                if (hol) { off += 1; feries += 1; reasons.push(`${shortDate(d)} : ${hol}`); continue; }
+                const cg = parseFloat(((monthFin[mk] || {}).dailyConges || {})[key]) || 0;
+                if (cg > 0) { off += Math.min(1, cg); conges += Math.min(1, cg); reasons.push(`${shortDate(d)} : congé${cg < 1 ? ' (½ j)' : ''}`); }
+            }
+            const cap = Math.round(plan.defaultCapacity * Math.max(0, 5 - off) / 5 * 2) / 2;
+            return { cap, off, conges, feries, reasons };
+        }
+        function weekCapacity(w) {
+            const manual = plan.capacity[w];
+            if (manual !== undefined && manual !== null && manual !== '' && !isNaN(parseFloat(manual))) return { cap: parseFloat(manual), manual: true, ...weekAutoCapacity(w), capAuto: weekAutoCapacity(w).cap };
+            const a = weekAutoCapacity(w);
+            return { ...a, manual: false, capAuto: a.cap };
+        }
+
+        // ===================== PROJETS, TÂCHES, HEURES =====================
+        function getRows() {
+            const projects = readJSON(PROJECTS_KEY, []);
+            const fin = readJSON(PROJECT_FIN_KEY, {});
+            const used = new Set();
+            Object.values(plan.alloc).forEach(wk => Object.keys(wk || {}).forEach(p => used.add(p)));
+            let list = projects.filter(p => view.showDone || (fin[p] || {}).status !== 'termine');
+            const order = { en_cours: 0, a_venir: 1, termine: 2 };
+            list.sort((a, b) => (order[(fin[a] || {}).status || 'en_cours'] - order[(fin[b] || {}).status || 'en_cours']) || a.localeCompare(b, 'fr', { sensitivity: 'base' }));
+            return list.map(p => ({ key: p, label: p, client: (fin[p] || {}).client || '', status: (fin[p] || {}).status || 'en_cours', prevuH: parseFloat((fin[p] || {}).tempsPrevuHours) || 0 }))
+                .concat([{ key: ADMIN_ROW, label: 'Administratif', client: '', status: 'en_cours', prevuH: 0, admin: true }]);
+        }
+        function logSecs(l) {
+            if (l.durationSeconds != null) return Number(l.durationSeconds) || 0;
+            if (!l.start || !l.end) return 0;
+            const t = s => { const [h, m] = String(s).split(':').map(Number); return (h || 0) * 3600 + (m || 0) * 60; };
+            let d = t(l.end) - t(l.start); if (d < 0) d += 86400; return d;
+        }
+        // heures réalisées : par projet et par semaine + total par projet
+        function realHours() {
+            const logs = readJSON(LOGS_KEY, []);
+            const byWeek = {}, total = {};
+            logs.forEach(l => {
+                if (!l || !l.date) return;
+                const key = l.mainType === 'Improductif' || l.project === 'Improductif' ? ADMIN_ROW : l.project;
+                if (!key) return;
+                const h = logSecs(l) / 3600;
+                const w = weekOf(new Date(l.date + 'T12:00:00'));
+                (byWeek[w] = byWeek[w] || {})[key] = (byWeek[w][key] || 0) + h;
+                total[key] = (total[key] || 0) + h;
+            });
+            return { byWeek, total };
+        }
+        function deadlinesByWeek() {
+            const tasks = readJSON(TASKS_KEY, []);
+            const map = {};
+            tasks.forEach(t => {
+                if (!t || t.completed || !t.deadlineWeek) return;
+                const key = t.mainCategory === 'projet' && t.project ? t.project : ADMIN_ROW;
+                ((map[t.deadlineWeek] = map[t.deadlineWeek] || {})[key] = map[t.deadlineWeek][key] || []).push(t.text || '');
+            });
+            return map;
+        }
+        const cellOf = (w, p) => ((plan.alloc[w] || {})[p]) || null;
+        const cellHours = (w, p) => { const c = cellOf(w, p); return c ? (parseFloat(c.h) || 0) : 0; };
+
+        // ===================== RENDU =====================
+        function render() {
+            document.getElementById('pc-default-cap').value = plan.defaultCapacity;
+            document.getElementById('pc-nb-weeks').value = String(view.nbWeeks);
+            document.getElementById('pc-show-done').checked = view.showDone;
+            const weeks = Array.from({ length: view.nbWeeks }, (_, i) => addWeeks(view.start, i));
+            const cur = weekOf(new Date());
+            const last = mondayOf(weeks[weeks.length - 1]); last.setDate(last.getDate() + 4);
+            document.getElementById('pc-range-label').textContent = `${weekLabel(weeks[0])} → ${weekLabel(weeks[weeks.length - 1])} · ${shortDate(mondayOf(weeks[0]))} au ${shortDate(last)}`;
+            const rows = getRows();
+            const real = realHours();
+            const dl = deadlinesByWeek();
+            const caps = Object.fromEntries(weeks.map(w => [w, weekCapacity(w)]));
+            const colCls = w => w === cur ? 'cur-week' : (w < cur ? 'past-week' : '');
+
+            // --- en-tête : semaines + capacité ---
+            let h = `<tr><th class="sticky-col text-left px-3 py-2 min-w-[230px] w-[230px] text-[10px] uppercase tracking-wider text-gray-500 font-black">Projet</th>`;
+            h += weeks.map(w => {
+                const m = mondayOf(w), f = new Date(m); f.setDate(m.getDate() + 4);
+                return `<th class="px-1 py-2 min-w-[96px] w-[96px] text-center ${colCls(w)}"><div class="text-[12px] font-black ${w === cur ? 'text-indigo-700' : 'text-gray-800'}">${weekLabel(w)}</div><div class="text-[9px] font-semibold text-gray-400">${shortDate(m)}–${shortDate(f)}</div></th>`;
+            }).join('');
+            h += `</tr>`;
+            // ligne capacité
+            h += `<tr><th class="sticky-col text-left px-3 py-1.5"><div class="text-[11px] font-black text-indigo-900"><i class="fa-solid fa-gauge-high text-indigo-500 mr-1"></i>Capacité de la semaine</div><div class="text-[9px] text-gray-400 font-semibold normal-case">Auto : ${plan.defaultCapacity} h − congés / fériés</div></th>`;
+            h += weeks.map(w => {
+                const c = caps[w];
+                const icon = c.manual ? `<i class="fa-solid fa-hand-pointer text-indigo-500" title="Modifiée à la main (auto : ${c.capAuto} h)"></i>` : '';
+                // jours off (congés + fériés) : « 1 j 1/2 off »
+                const nOff = (c.conges || 0) + (c.feries || 0);
+                const whole = Math.floor(nOff), half = nOff - whole >= 0.5;
+                const offTxt = nOff > 0 ? (whole ? `${whole} j${half ? ' 1/2' : ''} off` : '1/2 j off') : '';
+                return `<th class="px-1 py-1 align-top ${colCls(w)}"><div class="flex items-center justify-center gap-0.5"><span class="w-3"></span><input type="number" min="0" step="0.5" class="pc-input cap-input ${c.manual ? 'bg-indigo-50 text-indigo-800' : ''}" value="${c.manual ? c.cap : ''}" placeholder="${c.capAuto}" data-w="${w}" onchange="setCapacity(this.dataset.w, this.value)" title="${escapeHTML(c.reasons.join('\n') || 'Semaine complète')}"><span class="w-3 text-[10px]">${icon}</span></div><div class="h-3 text-[9px] font-bold text-amber-700 leading-tight text-center" title="${escapeHTML(c.reasons.join('\n'))}">${offTxt || '&nbsp;'}</div></th>`;
+            }).join('');
+            h += `</tr>`;
+            // ligne graphique : une barre par semaine (réalisé vert + prévu restant bleu ; gris clair = encore disponible)
+            {
+                const totPlan = w => rows.reduce((a, r) => a + cellHours(w, r.key), 0);
+                const totReal = w => rows.reduce((a, r) => a + ((real.byWeek[w] || {})[r.key] || 0), 0);
+                const pctOf = (x, cap) => cap > 0 ? Math.min(100, Math.round(x / cap * 100)) : (x > 0 ? 100 : 0);
+                h += `<tr><th class="sticky-col chart-cell text-left px-3 py-1.5"><div class="text-[11px] font-black text-indigo-900"><i class="fa-solid fa-chart-column text-indigo-500 mr-1"></i>Charge de la semaine</div>
+                    <div class="text-[9px] text-gray-400 font-semibold normal-case flex flex-wrap gap-x-2"><span><span class="inline-block w-2 h-2 rounded-sm bg-emerald-400 mr-0.5"></span>Réalisé</span><span><span class="inline-block w-2 h-2 rounded-sm bg-blue-400 mr-0.5"></span>Prévu</span><span><span class="inline-block w-2 h-2 rounded-sm bg-gray-100 border border-gray-200 mr-0.5"></span>Disponible</span></div></th>`;
+                h += weeks.map(w => {
+                    const cap = caps[w].cap, p = totPlan(w), r = w <= cur ? totReal(w) : null;
+                    const rr = r || 0, rest = Math.max(0, p - rr);
+                    const hr = pctOf(rr, cap), hb = Math.min(100 - hr, pctOf(rest, cap));
+                    const full = cap > 0 && rr + rest > cap + 0.01;
+                    return `<th class="chart-cell px-1 py-1.5"><div class="flex flex-col items-center">
+                        <div class="h-16 w-7 rounded bg-gray-100 overflow-hidden flex flex-col-reverse ${full ? 'ring-2 ring-rose-400' : ''}" title="Disponible : ${fmtH(cap)} · réalisé ${fmtH(rr)} · prévu ${fmtH(p)}">
+                            <div class="w-full bg-emerald-400" style="height:${hr}%"></div>
+                            <div class="w-full ${full ? 'bg-rose-400' : 'bg-blue-400'}" style="height:${hb}%"></div>
+                        </div>
+                        <div class="flex justify-center items-center gap-1.5 mt-1">${r !== null ? `<span class="num-done" title="Réalisé">${fmtH(r)}</span>` : ''}<span class="num-plan" ${full ? 'style="color:#e11d48"' : ''} title="Prévu">${p ? fmtH(p) : '-'}</span></div>
+                    </div></th>`;
+                }).join('');
+                h += `</tr>`;
+            }
+            // total planifié (en %) + disponible, sous le graphique
+            const tot = Object.fromEntries(weeks.map(w => [w, rows.reduce((a, r) => a + cellHours(w, r.key), 0)]));
+            h += `<tr><th class="sticky-col text-left px-3 py-1.5 text-[11px] font-black text-gray-800 uppercase tracking-wide">Total planifié</th>`;
+            h += weeks.map(w => {
+                const rawPct = caps[w].cap > 0 ? Math.round(tot[w] / caps[w].cap * 100) : (tot[w] > 0 ? 999 : 0);
+                const txtCls = rawPct > 100 ? 'text-rose-700' : (rawPct >= 80 ? 'text-amber-700' : 'text-emerald-700');
+                return `<th class="px-1 py-1.5 text-center ${colCls(w)}" title="${fmtH(tot[w])} planifiées sur ${fmtH(caps[w].cap)}"><span class="${txtCls} font-mono font-black text-[14px]">${rawPct > 998 ? '∞' : rawPct} %</span></th>`;
+            }).join('');
+            h += `</tr>`;
+            h += `<tr><th class="sticky-col text-left px-3 py-1.5 text-[11px] font-black text-gray-800 uppercase tracking-wide">Disponible</th>`;
+            h += weeks.map(w => { const d = caps[w].cap - tot[w]; return `<th class="px-1 py-1.5 text-center font-mono font-black text-[12px] ${colCls(w)} ${d < 0 ? 'text-rose-600' : (d === 0 ? 'text-gray-400' : 'text-emerald-600')}">${d > 0 ? '+' : ''}${fmtH(d)}</th>`; }).join('');
+            h += `</tr>`;
+            document.getElementById('pc-head').innerHTML = h;
+
+            // --- lignes projets ---
+            const STATUS_BADGE = { a_venir: '<span class="ml-1 px-1 rounded bg-sky-100 text-sky-700 text-[9px] font-bold">À venir</span>', termine: '<span class="ml-1 px-1 rounded bg-gray-200 text-gray-600 text-[9px] font-bold">Terminé</span>' };
+            const curStart = cur;
+            document.getElementById('pc-body').innerHTML = rows.map(r => {
+                const done = real.total[r.key] || 0;
+                // planifié à partir de la semaine en cours (toutes semaines, pas seulement l'affichage)
+                const plannedFuture = Object.entries(plan.alloc).reduce((a, [w, wk]) => a + (w >= curStart ? (parseFloat(((wk || {})[r.key] || {}).h) || 0) : 0), 0);
+                // avancement cumulé par semaine : réalisé jusqu'à la semaine (passé) ; réalisé avant cette semaine + prévu jusqu'à la semaine (en cours / futur)
+                const rw = Object.entries(real.byWeek).map(([w, m]) => [w, (m || {})[r.key] || 0]).filter(x => x[1] > 0);
+                const realUpTo = w => rw.reduce((a, [x, h]) => a + (x <= w ? h : 0), 0);
+                const doneBeforeCur = rw.reduce((a, [x, h]) => a + (x < curStart ? h : 0), 0);
+                const plannedUpTo = w => Object.entries(plan.alloc).reduce((a, [x, wk]) => a + (x >= curStart && x <= w ? (parseFloat(((wk || {})[r.key] || {}).h) || 0) : 0), 0);
+                const cumPct = w => r.prevuH ? Math.round((w < curStart ? realUpTo(w) : doneBeforeCur + plannedUpTo(w)) / r.prevuH * 100) : null;
+                let info = '';
+                if (!r.admin) {
+                    const reste = r.prevuH ? Math.max(0, r.prevuH - done) : null;
+                    const warn = reste !== null && plannedFuture + 0.01 < reste;
+                    const pctPlan = reste ? Math.round(plannedFuture / reste * 100) : null;
+                    info = `<div class="text-[9px] font-semibold mt-0.5 text-gray-500">Prévu ${r.prevuH ? fmtH(r.prevuH) : '-'} · fait ${fmtH(done)}</div>
+                        <div class="text-[9px] font-semibold ${warn ? 'text-rose-600' : 'text-gray-400'}">${reste !== null ? `Reste ${fmtH(reste)} · planifié ${fmtH(plannedFuture)}${pctPlan !== null ? ` <b class="${pctPlan > 100 ? 'text-rose-600' : (pctPlan >= 80 ? 'text-emerald-600' : 'text-amber-600')}">(${pctPlan} %)</b>` : ''}${warn ? ' <i class="fa-solid fa-triangle-exclamation"></i>' : ''}` : `Planifié ${fmtH(plannedFuture)}`}</div>`;
+                } else info = `<div class="text-[9px] font-semibold text-gray-400 mt-0.5">Gestion, commercial, formation…</div>`;
+                let tr = `<tr class="${r.admin ? 'bg-slate-50/60' : ''}"><td class="sticky-col px-3 py-1.5 ${r.admin ? 'bg-slate-50' : ''}">
+                    <div class="flex items-center min-w-0 text-[12px] font-bold text-gray-800">${r.admin ? '<i class="fa-solid fa-briefcase text-slate-500 mr-1.5"></i>' : '<i class="fa-solid fa-folder text-orange-500 mr-1.5"></i>'}<span class="truncate" title="${escapeHTML(r.client ? r.client + ' - ' + r.label : r.label)}">${escapeHTML(r.label)}</span>${STATUS_BADGE[r.status] || ''}${!r.admin ? `<a href="projet.html?p=${encodeURIComponent(r.key)}" class="ml-auto pl-1 text-gray-300 hover:text-indigo-600" title="Ouvrir la fiche projet"><i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i></a>` : ''}</div>${info}</td>`;
+                let rowTot = 0;
+                tr += weeks.map(w => {
+                    const c = cellOf(w, r.key);
+                    const hrs = c ? parseFloat(c.h) || 0 : 0;
+                    rowTot += hrs;
+                    const flags = ((dl[w] || {})[r.key]) || [];
+                    const flag = flags.length ? `<button type="button" data-w="${w}" onclick="event.stopPropagation(); openWeekDeadlines(this.dataset.w)" class="leading-none px-1 py-0.5 rounded text-[10px] font-black text-rose-600 hover:bg-rose-100 flex items-center gap-0.5" title="Deadline :\n${escapeHTML(flags.join('\n'))}\n(cliquer : deadlines de la semaine)"><i class="fa-solid fa-flag"></i>${flags.length > 1 ? flags.length : ''}</button>` : '';
+                    const hasDetail = c && ((c.types || []).length || (c.tasks || []).length || c.note);
+                    const detailTxt = hasDetail ? [(c.types || []).join(' · '), (c.tasks || []).length ? `${c.tasks.length} tâche${c.tasks.length > 1 ? 's' : ''}` : '', c.note ? '✎' : ''].filter(Boolean).join(' · ') : '';
+                    const realH = w <= cur ? ((real.byWeek[w] || {})[r.key] || 0) : null;
+                    const overPlan = realH !== null && realH > hrs + 0.01 && (hrs > 0 || realH > 0);
+                    const pc = (hrs > 0 || (w < cur && ((real.byWeek[w] || {})[r.key] || 0) > 0)) ? cumPct(w) : null;
+                    const isSel = selection.p === r.key && selection.weeks.has(w);
+                    return `<td class="pc-cell relative px-1.5 py-2 align-top ${colCls(w)} ${isSel ? 'pc-sel' : ''}" data-w="${w}" data-p="${escapeHTML(r.key)}" onmousedown="onCellMouseDown(event, this)">
+                        <div class="h-4 mb-1.5 flex items-center justify-center">${flag}</div>
+                        <div class="flex items-center justify-center gap-1.5">
+                            ${realH !== null ? `<span class="num-done" style="${overPlan ? 'color:#e11d48' : (realH > 0 ? '' : 'color:#d1d5db')}" title="Fait cette semaine : ${fmtH(realH)}${overPlan ? ` — dépasse le prévu de ${fmtH(realH - hrs)}` : ''}">${overPlan ? '<i class="fa-solid fa-triangle-exclamation text-[8px] mr-0.5"></i>' : ''}${fmtH(realH)}</span>` : ''}
+                            <input type="number" min="0" step="0.5" class="pc-input plan-input" value="${hrs || ''}" placeholder="·" data-w="${w}" data-p="${escapeHTML(r.key)}" onchange="setHours(this.dataset.w, this.dataset.p, this.value)" title="Heures prévues">
+                        </div>
+                        ${detailTxt ? `<div class="flex justify-center mt-0.5"><span class="text-[8.5px] font-bold text-indigo-600 truncate max-w-[80px]" title="${escapeHTML(detailTxt + (c.note ? '\n' + c.note : ''))}">${escapeHTML(detailTxt)}</span></div>` : ''}
+                        ${pc !== null ? `<div class="text-center text-[9px] font-black mt-1 ${pc > 100 ? 'text-rose-700' : (pc >= 80 ? 'text-amber-700' : 'text-emerald-700')}" title="Avancement cumulé : (fait + prévu jusqu'à ${weekLabel(w)}) / ${fmtH(r.prevuH)} prévues">${pc} %</div>` : ''}
+                    </td>`;
+                }).join('');
+                tr += `</tr>`;
+                return tr;
+            }).join('');
+
+            document.getElementById('pc-foot').innerHTML = '';
+
+        }
+
+        // ===================== ACTIONS =====================
+        function setHours(w, p, v) {
+            const h = Math.max(0, Math.round((parseFloat(String(v).replace(',', '.')) || 0) * 2) / 2);
+            if (selection.p === p && selection.weeks.has(w) && selection.weeks.size > 1) { applySelection(h); return; }
+            plan.alloc[w] = plan.alloc[w] || {};
+            const c = plan.alloc[w][p] || {};
+            if (!h && !(c.types || []).length && !(c.tasks || []).length && !c.note) delete plan.alloc[w][p];
+            else plan.alloc[w][p] = { ...c, h };
+            if (!Object.keys(plan.alloc[w]).length) delete plan.alloc[w];
+            savePlan(); render();
+        }
+        // ---- Sélection multiple (un seul projet, plusieurs semaines) ----
+        let selection = { p: null, weeks: new Set(), last: null };
+        function visibleWeeks() { return Array.from({ length: view.nbWeeks }, (_, i) => addWeeks(view.start, i)); }
+        function onCellMouseDown(e, td) {
+            if (e.target.closest('button')) return;
+            const w = td.dataset.w, p = td.dataset.p;
+            if (e.ctrlKey || e.metaKey) {
+                if (selection.p !== p) selection = { p, weeks: new Set(), last: null };
+                if (selection.weeks.has(w)) selection.weeks.delete(w); else selection.weeks.add(w);
+                selection.last = w;
+                e.preventDefault();
+            } else if (e.shiftKey && selection.p === p && selection.last) {
+                const ws = visibleWeeks();
+                const a = ws.indexOf(selection.last), b = ws.indexOf(w);
+                if (a >= 0 && b >= 0) ws.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => selection.weeks.add(x));
+                e.preventDefault();
+            } else {
+                selection = { p, weeks: new Set([w]), last: w };
+            }
+            paintSelection();
+        }
+        function paintSelection() {
+            document.querySelectorAll('#pc-body td.pc-cell').forEach(td => td.classList.toggle('pc-sel', selection.p === td.dataset.p && selection.weeks.has(td.dataset.w) && selection.weeks.size > 1));
+            const bar = document.getElementById('pc-sel-bar');
+            const n = selection.weeks.size;
+            bar.classList.toggle('hidden', n < 2); bar.classList.toggle('flex', n >= 2);
+            if (n >= 2) {
+                const ws = Array.from(selection.weeks).sort();
+                setTimeout(() => document.getElementById('pc-sel-hours').focus(), 0);
+                document.getElementById('pc-sel-info').innerHTML = `<i class="fa-solid fa-object-group mr-1"></i>${n} semaines · ${escapeHTML(selection.p === ADMIN_ROW ? 'Administratif / autre' : selection.p)} <span class="font-semibold text-gray-400">(${ws.map(weekLabel).join(', ')})</span>`;
+            }
+        }
+        function applySelection(val) {
+            if (selection.weeks.size < 1 || !selection.p) return;
+            const raw = val !== undefined ? val : document.getElementById('pc-sel-hours').value;
+            if (raw === '' || raw === null) { showToast("Saisissez un nombre d'heures", 'error'); return; }
+            const h = Math.max(0, Math.round((parseFloat(String(raw).replace(',', '.')) || 0) * 2) / 2);
+            const p = selection.p;
+            selection.weeks.forEach(w => {
+                plan.alloc[w] = plan.alloc[w] || {};
+                const c = plan.alloc[w][p] || {};
+                if (!h && !(c.types || []).length && !(c.tasks || []).length && !c.note) delete plan.alloc[w][p];
+                else plan.alloc[w][p] = { ...c, h };
+                if (!Object.keys(plan.alloc[w]).length) delete plan.alloc[w];
+            });
+            const n = selection.weeks.size;
+            savePlan();
+            clearSelection(true);
+            render();
+            showToast(`${fmtH(h)} appliquées sur ${n} semaine${n > 1 ? 's' : ''}`);
+        }
+        function clearSelection(silent) {
+            selection = { p: null, weeks: new Set(), last: null };
+            document.getElementById('pc-sel-hours').value = '';
+            paintSelection();
+        }
+
+        // ---- Deadlines d'une semaine ----
+        function openWeekDeadlines(w) {
+            const tasks = readJSON(TASKS_KEY, []).filter(t => t && !t.completed && t.deadlineWeek === w);
+            const m = mondayOf(w), f = new Date(m); f.setDate(m.getDate() + 4);
+            document.getElementById('pc-dl-title').textContent = `Deadlines ${weekLabel(w)} (${shortDate(m)} – ${shortDate(f)})`;
+            const groups = {};
+            tasks.forEach(t => { const k = t.mainCategory === 'projet' && t.project ? t.project : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'); (groups[k] = groups[k] || []).push(t); });
+            document.getElementById('pc-dl-list').innerHTML = tasks.length ? Object.entries(groups).sort((a, b) => a[0].localeCompare(b[0], 'fr')).map(([k, ts]) => `<div>
+                    <p class="text-[11px] font-black text-gray-800 mb-1"><i class="fa-solid fa-folder text-orange-500 mr-1"></i>${escapeHTML(k)}</p>
+                    ${ts.map(t => `<div class="flex items-center gap-2 pl-4 py-0.5"><i class="fa-solid fa-flag text-rose-500 text-[10px]"></i><span class="text-gray-800">${escapeHTML(t.text || '')}</span>${(t.subCategories || []).length ? `<span class="ml-auto text-[9px] font-bold text-gray-400 uppercase">${escapeHTML(t.subCategories.join(' · '))}</span>` : ''}</div>`).join('')}
+                </div>`).join('') : '<p class="text-gray-400 text-center py-4">Aucune deadline cette semaine</p>';
+            const md = document.getElementById('pc-dl-modal');
+            md.classList.remove('hidden'); md.classList.add('flex');
+        }
+        function closeWeekDeadlines() { const md = document.getElementById('pc-dl-modal'); md.classList.add('hidden'); md.classList.remove('flex'); }
+
+        function setCapacity(w, v) {
+            const s = String(v).trim();
+            if (s === '' || isNaN(parseFloat(s.replace(',', '.')))) delete plan.capacity[w];
+            else plan.capacity[w] = Math.max(0, parseFloat(s.replace(',', '.')));
+            savePlan(); render();
+        }
+        function setDefaultCapacity(v) {
+            const n = parseFloat(String(v).replace(',', '.'));
+            if (!Number.isFinite(n) || n < 0) { render(); return; }
+            plan.defaultCapacity = n; savePlan(); render();
+            showToast(`Capacité par défaut : ${fmtH(n)} par semaine`);
+        }
+        function shiftRange(k) { view.start = addWeeks(view.start, k); saveView(); render(); }
+        function goToday() { view.start = addWeeks(weekOf(new Date()), -1); saveView(); render(); }
+        function setNbWeeks(v) { view.nbWeeks = parseInt(v, 10) || 12; saveView(); render(); }
+        function setShowDone(on) { view.showDone = !!on; saveView(); render(); }
+        function setShowReal(on) { view.showReal = !!on; saveView(); render(); }
+
+        // ---- Détail d'une case ----
+        let detailCtx = null;
+        function openDetail(w, p) {
+            detailCtx = { w, p };
+            const c = cellOf(w, p) || {};
+            const m = mondayOf(w), f = new Date(m); f.setDate(m.getDate() + 4);
+            document.getElementById('pc-detail-title').textContent = p === ADMIN_ROW ? 'Administratif / autre' : p;
+            document.getElementById('pc-detail-sub').textContent = `${weekLabel(w)} · du ${shortDate(m)} au ${shortDate(f)}`;
+            document.getElementById('pc-detail-hours').value = c.h || '';
+            document.getElementById('pc-detail-note').value = c.note || '';
+            const types = new Set(c.types || []);
+            document.getElementById('pc-detail-types').innerHTML = TASK_TYPES.map(t => `<label class="cursor-pointer"><input type="checkbox" class="hidden peer pc-type" value="${t}" ${types.has(t) ? 'checked' : ''}><span class="inline-block px-2.5 py-1 rounded-full border text-[11px] font-bold border-gray-200 text-gray-600 peer-checked:bg-indigo-600 peer-checked:border-indigo-600 peer-checked:text-white">${t}</span></label>`).join('');
+            const tasks = readJSON(TASKS_KEY, []).filter(t => !t.completed && (p === ADMIN_ROW ? t.mainCategory !== 'projet' : (t.mainCategory === 'projet' && t.project === p)));
+            const sel = new Set((c.tasks || []).map(String));
+            document.getElementById('pc-detail-tasks').innerHTML = tasks.length ? tasks.map(t => `<label class="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-white cursor-pointer"><input type="checkbox" class="pc-task w-3.5 h-3.5 accent-indigo-600" value="${escapeHTML(String(t.id))}" ${sel.has(String(t.id)) ? 'checked' : ''}><span class="truncate text-gray-800">${escapeHTML(t.text || '')}</span>${t.deadlineWeek ? `<span class="ml-auto text-[9px] font-black text-rose-600 whitespace-nowrap"><i class="fa-solid fa-flag mr-0.5"></i>${weekLabel(t.deadlineWeek)}</span>` : ''}</label>`).join('')
+                : '<p class="text-[11px] text-gray-400 italic p-2">Aucune tâche en cours pour ce projet</p>';
+            const md = document.getElementById('pc-detail-modal');
+            md.classList.remove('hidden'); md.classList.add('flex');
+            setTimeout(() => document.getElementById('pc-detail-hours').focus(), 50);
+        }
+        function closeDetail() { const md = document.getElementById('pc-detail-modal'); md.classList.add('hidden'); md.classList.remove('flex'); detailCtx = null; }
+        function saveDetail() {
+            if (!detailCtx) return;
+            const { w, p } = detailCtx;
+            const h = Math.max(0, Math.round((parseFloat(String(document.getElementById('pc-detail-hours').value).replace(',', '.')) || 0) * 2) / 2);
+            const types = Array.from(document.querySelectorAll('.pc-type:checked')).map(x => x.value);
+            const tasks = Array.from(document.querySelectorAll('.pc-task:checked')).map(x => x.value);
+            const note = document.getElementById('pc-detail-note').value.trim();
+            plan.alloc[w] = plan.alloc[w] || {};
+            if (!h && !types.length && !tasks.length && !note) delete plan.alloc[w][p];
+            else plan.alloc[w][p] = { h, ...(types.length ? { types } : {}), ...(tasks.length ? { tasks } : {}), ...(note ? { note } : {}) };
+            if (!Object.keys(plan.alloc[w]).length) delete plan.alloc[w];
+            savePlan(); closeDetail(); render();
+        }
+        function clearDetail() {
+            if (!detailCtx) return;
+            const { w, p } = detailCtx;
+            if (plan.alloc[w]) { delete plan.alloc[w][p]; if (!Object.keys(plan.alloc[w]).length) delete plan.alloc[w]; }
+            savePlan(); closeDetail(); render();
+        }
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && detailCtx) closeDetail();
+            else if (e.key === 'Escape' && selection.weeks.size > 1) clearSelection();
+            else if (e.key === 'Escape') closeWeekDeadlines();
+            if (e.key === 'Enter' && detailCtx && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') saveDetail();
+        });
+
+        function showToast(message, type = 'success') {
+            const t = document.getElementById('toast');
+            document.getElementById('toast-icon').className = type === 'error' ? 'fa-solid fa-triangle-exclamation text-rose-400' : 'fa-solid fa-circle-check text-emerald-400';
+            document.getElementById('toast-message').textContent = message;
+            t.classList.remove('translate-y-20', 'opacity-0');
+            clearTimeout(t._h); t._h = setTimeout(() => t.classList.add('translate-y-20', 'opacity-0'), 2600);
+        }
+
+        window.addEventListener('storage', e => { if (!e.key || [PLAN_KEY, PROJECTS_KEY, PROJECT_FIN_KEY, TASKS_KEY, LOGS_KEY, MONTH_FIN_KEY].includes(e.key)) { loadPlan(); render(); } });
+        loadPlan();
+        render();
+    </script>
+    <!-- ===== Export Excel (joint à la sauvegarde quotidienne et à la sauvegarde manuelle) ===== -->
+    <script>
+    (function () {
+        if (window.PWAExcelExport) return;
+        const pad = n => String(n).padStart(2, '0');
+        const readJSON = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } };
+        const fileName = () => { const d = new Date(); return `export_${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.xlsx`; };
+        const nowYM = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+        const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return `${y}-${pad(m)}`; };
+        const fyOf = ym => { const [y, m] = ym.split('-').map(Number); return m < 4 ? y - 1 : y; };
+        const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+        const monthLabel = ym => `${MONTHS[parseInt(ym.slice(5), 10) - 1]} ${ym.slice(0, 4)}`;
+        const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0); };
+        const isoToDate = s => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+        function mondayOfWeek(w) { const [y, n] = String(w).split('-W').map(Number); if (!y || !n) return null; const j4 = new Date(y, 0, 4); const m = new Date(j4); m.setDate(j4.getDate() - ((j4.getDay() + 6) % 7) + (n - 1) * 7); return m; }
+        const weekLabel = w => { const p = String(w || '').split('-W'); return p.length === 2 ? `S${p[1]} ${p[0]}` : ''; };
+        function logSecs(l) {
+            if (l.durationSeconds != null) return Number(l.durationSeconds) || 0;
+            if (!l.start || !l.end) return 0;
+            const t = s => { const [h, m] = String(s).split(':').map(Number); return (h || 0) * 3600 + (m || 0) * 60; };
+            let d = t(l.end) - t(l.start); if (d < 0) d += 86400; return d;
+        }
+        const isRemSet = f => !!f && (f.remSet === true || (f.remSet === undefined && (parseFloat(f.rem) || 0) > 0));
+
+        // ---- Dépenses : mêmes règles que la page Compta ----
+        function migrateExpense(exp) {
+            if (!exp || typeof exp !== 'object' || exp.schemaV >= 2) return exp;
+            const e = { ...exp };
+            const txt = `${e.category || ''} ${e.title || ''}`;
+            if (!e.expKind) e.expKind = (e.isLoyer === true || (e.isLoyer !== false && /loyer/i.test(txt))) ? 'loyer' : (e.isPersoPro === true ? 'properso' : 'pro');
+            const isRec = e.type === 'mensuel' || e.isRecurrent === true;
+            e.isRecurrent = isRec;
+            let start = /^\d{4}-\d{2}-\d{2}$/.test(e.date || '') ? e.date : `${new Date().getFullYear()}-${pad(new Date().getMonth() + 1)}-01`;
+            let end = e.endDate || '';
+            if (isRec) {
+                const scope = e.scope || 'from_this_year';
+                const custom = Array.isArray(e.customYears) ? e.customYears.map(Number).filter(isFinite) : [];
+                const firstFy = scope === 'since_start' ? 2021 : (scope === 'custom' ? (custom.length ? Math.min(...custom) : NaN) : (parseInt(e.startYear) || fyOf(start.slice(0, 7))));
+                if (isFinite(firstFy) && fyOf(start.slice(0, 7)) !== firstFy) start = `${firstFy}-04-01`;
+                if (scope === 'custom' && custom.length && !end) end = `${Math.max(...custom) + 1}-03`;
+            }
+            if (e.expKind !== 'pro' && /^\d{4}-\d{2}$/.test(e.persoStartMonth || '') && e.persoStartMonth > start.slice(0, 7)) start = `${e.persoStartMonth}-01`;
+            e.date = start; e.endDate = isRec ? end : ''; e.schemaV = 2;
+            return e;
+        }
+        const expKind = e => ['pro', 'properso', 'loyer'].includes(e.expKind) ? e.expKind : 'pro';
+        const expStart = e => (e.date || '').slice(0, 7);
+        const isRec = e => e.type === 'mensuel' || e.isRecurrent === true;
+        function expEnd(e) {
+            const s = expStart(e); if (!s) return '';
+            if (!isRec(e)) { const a = Math.max(1, parseInt(e.amortYears) || 1); return a <= 1 ? s : ymAdd(s, a * 12 - 1); }
+            return /^\d{4}-\d{2}$/.test(e.endDate || '') ? e.endDate : '';
+        }
+        function expAmountAt(e, m) {
+            let amt = parseFloat(e.amountHT) || 0;
+            (Array.isArray(e.priceChanges) ? e.priceChanges : []).filter(c => c && /^\d{4}-\d{2}$/.test(c.from || '') && isFinite(parseFloat(c.amount)))
+                .sort((a, b) => a.from.localeCompare(b.from)).forEach(c => { if (c.from <= m) amt = parseFloat(c.amount) || 0; });
+            return amt;
+        }
+        function expCost(e, m) {
+            const s = expStart(e); if (!s || m < s) return 0;
+            const end = expEnd(e); if (end && m > end) return 0;
+            if (e.type === 'mensuel' && e.trackReal === true && m < nowYM())
+                return (Array.isArray(e.realEntries) ? e.realEntries : []).filter(r => r && String(r.date || '').startsWith(m)).reduce((a, r) => a + (parseFloat(r.amount) || 0), 0);
+            const amt = expAmountAt(e, m);
+            if (e.type === 'mensuel') return amt;
+            if (e.isRecurrent === true) return amt / 12;
+            const a = Math.max(1, parseInt(e.amortYears) || 1);
+            return a <= 1 ? amt : amt / (a * 12);
+        }
+
+        // ===================== Feuilles =====================
+        function buildSheets() {
+            const logs = readJSON('pwa_time_logs', []);
+            const monthFin = readJSON('pwa_month_financials', {});
+            const tasks = readJSON('pwa_task_manager_data', []);
+            const follow = readJSON('pwa_project_followup_data', []);
+            const expenses = (readJSON('pwa_compta_expenses_detailed', []) || []).map(migrateExpense).filter(Boolean);
+            const billed = readJSON('pwa_compta_billed_projects', {});
+            const invStatus = readJSON('pwa_compta_invoice_status', {});
+            const budget = readJSON('pwa_compta_budget_data', {});
+            const fin = readJSON('pwa_project_financials', {});
+            const projects = readJSON('pwa_projects_data', []);
+            const projLabel = p => (fin[p] && fin[p].client) ? `${fin[p].client} - ${p}` : p;
+            const sheets = [];
+
+            // 1. Détails (toutes les saisies d'heures)
+            sheets.push({
+                name: 'Détails heures',
+                cols: [['Date', 'date', 11], ['Début', 's', 7], ['Fin', 's', 7], ['Durée (h)', 'h', 9], ['Type', 's', 11], ['Projet', 's', 22], ['Type de tâche', 's', 18], ['Tâche', 's', 22], ['TS', 's', 5], ['Précisions', 's', 45]],
+                rows: logs.filter(l => l && l.date).sort((a, b) => (a.date + (a.start || '')).localeCompare(b.date + (b.start || '')))
+                    .map(l => [isoToDate(l.date), l.start || '', l.end || '', logSecs(l) / 3600, l.mainType || '', l.project || '', l.taskGroup || '', l.taskDetail || '', l.ts ? 'Oui' : '', l.comments || ''])
+            });
+
+            // 2. Rémunération par mois (depuis le premier mois renseigné)
+            const loyerOf = m => expenses.filter(e => expKind(e) === 'loyer').reduce((a, e) => a + expCost(e, m), 0);
+            const achatsOf = m => expenses.filter(e => expKind(e) === 'properso').reduce((a, e) => a + expCost(e, m), 0);
+            const monthKeys = Object.keys(monthFin).filter(k => /^\d{4}-\d{2}$/.test(k) && (isRemSet(monthFin[k]) || (parseFloat(monthFin[k].ca) || 0) > 0)).sort();
+            const remRows = [];
+            if (monthKeys.length) {
+                const last = monthKeys[monthKeys.length - 1] > nowYM() ? monthKeys[monthKeys.length - 1] : nowYM();
+                for (let m = monthKeys[0]; m <= last; m = ymAdd(m, 1)) {
+                    const f = monthFin[m] || {};
+                    const set = isRemSet(f);
+                    const rem = parseFloat(f.rem) || 0;
+                    const loyer = loyerOf(m);
+                    const conges = Object.values(f.dailyConges || {}).reduce((a, v) => a + (parseFloat(v) || 0), 0) || (parseFloat(f.conges) || 0);
+                    remRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, set ? rem : null, set ? 'Oui' : 'Non', loyer, (set ? rem : 0) + loyer, achatsOf(m), parseFloat(f.ca) || 0, conges || null]);
+                }
+            }
+            sheets.push({
+                name: 'Rémunération',
+                cols: [['Mois (fin)', 'date', 12], ['Exercice', 's', 10], ['Rém. nette', 'eur', 12], ['Saisie', 's', 7], ['Loyer', 'eur', 10], ['Rém. + loyer', 'eur', 13], ['Achats pro/perso (HT)', 'eur', 14], ['CA facturé', 'eur', 12], ['Congés (j)', 'n', 9]],
+                rows: remRows
+            });
+
+            // 3. Tâches à faire
+            const fmap = Object.fromEntries((follow || []).map(it => [String(it.id), it]));
+            sheets.push({
+                name: 'Tâches à faire',
+                cols: [['Projet / catégorie', 's', 22], ['Sous-catégories', 's', 16], ['Tâche', 's', 40], ['Deadline', 's', 10], ['Lundi deadline', 'date', 12], ['Urgence', 's', 9], ['Prérequis en attente', 's', 35], ['Commentaire', 's', 40]],
+                rows: tasks.filter(t => t && !t.completed).sort((a, b) => (a.deadlineWeek || '9999').localeCompare(b.deadlineWeek || '9999'))
+                    .map(t => [t.mainCategory === 'projet' ? (t.project || 'Projet') : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'), (t.subCategories || []).join(', '), t.text || '',
+                        weekLabel(t.deadlineWeek), t.deadlineWeek ? mondayOfWeek(t.deadlineWeek) : null, ({ high: 'Haute', medium: 'Moyenne', low: 'Basse' })[t.urgency] || '',
+                        [...(t.prereqIds || []).map(id => fmap[String(id)]).filter(it => it && (it.type === 'diffusion' ? Object.values(it.visas || {}).some(v => /attente/i.test(String(v || ''))) : it.status !== 'resolved')).map(it => it.type === 'diffusion' ? 'VISA : ' + [it.docType, it.numero, it.title].filter(Boolean).join(' ') : it.title), t.prereqText || ''].filter(Boolean).join(' ; '), t.comment || ''])
+            });
+
+            // 4. Suivi non résolu
+            const TYPES = { sujet: 'Sujet', document: 'Document', rex: 'REX', echange: 'Échange', reunion: 'Réunion', note: 'Note', diffusion: 'Diffusion' };
+            sheets.push({
+                name: 'Suivi en attente',
+                cols: [['Projet', 's', 20], ['Type', 's', 10], ['Thème', 's', 16], ['Intervenants', 's', 20], ['Urgence', 's', 9], ['Intitulé', 's', 40], ['Précisions', 's', 45], ['Date demande', 'date', 12], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.status !== 'resolved' && it.type !== 'diffusion')
+                    .sort((a, b) => String(a.project || '').localeCompare(String(b.project || ''), 'fr') || String(a.date || '').localeCompare(String(b.date || '')))
+                    .map(it => [it.project || '', TYPES[it.type] || 'Sujet', it.theme || '', (it.intervenants || []).join(', '), it.urgency === 'urgent' ? 'Urgent' : 'Normal', it.title || '', it.notes || '', isoToDate(it.date), it.link || ''])
+            });
+            // 4 bis. Diffusions (documents diffusés et leurs VISA)
+            sheets.push({
+                name: 'Diffusions',
+                cols: [['Projet', 's', 20], ['Type de document', 's', 16], ['N°', 's', 8], ['Nom', 's', 40], ['Zone', 's', 12], ['Indice', 's', 7], ['Date diffusion', 'date', 12], ['VISA Archi', 's', 16], ['VISA BET', 's', 16], ['VISA BC', 's', 16], ['Précisions', 's', 40], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.type === 'diffusion')
+                    .sort((a, b) => String(a.project || '').localeCompare(String(b.project || ''), 'fr') || String(a.docType || '').localeCompare(String(b.docType || ''), 'fr') || String(a.numero || '').localeCompare(String(b.numero || ''), 'fr', { numeric: true }))
+                    .map(it => [it.project || '', it.docType || '', it.numero || '', it.title || '', it.zone || '', it.indice || '', isoToDate(it.date), (it.visas || {}).archi || 'NC', (it.visas || {}).bet || 'NC', (it.visas || {}).bc || 'NC', it.notes || '', it.link || ''])
+            });
+
+            // 5. Dépenses depuis le début : une ligne par dépense, une colonne par exercice
+            const starts = expenses.map(expStart).filter(Boolean).sort();
+            const fys = [];
+            if (starts.length) for (let y = fyOf(starts[0]); y <= fyOf(nowYM()); y++) fys.push(y);
+            const fyMonths = y => Array.from({ length: 12 }, (_, i) => ymAdd(`${y}-04`, i));
+            const KIND = { pro: 'Pro', properso: 'Pro/perso', loyer: 'Loyer' };
+            const expRows = expenses.map(e => {
+                const per = fys.map(y => fyMonths(y).reduce((a, m) => a + expCost(e, m), 0));
+                return [e.category || '', e.title || '', KIND[expKind(e)], e.type === 'mensuel' ? 'Mensuelle' : (isRec(e) ? 'Annuelle' : 'Ponctuelle'), isoToDate(e.date), expEnd(e) ? monthLabel(expEnd(e)) : '', parseFloat(e.amountHT) || 0, e.priceMode === 'ttc' ? 'TTC' : 'HT', ...per, per.reduce((a, v) => a + v, 0)];
+            }).sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'fr') || String(a[1]).localeCompare(String(b[1]), 'fr'));
+            if (expRows.length) {
+                const totals = fys.map((_, i) => expRows.reduce((a, r) => a + (r[8 + i] || 0), 0));
+                expRows.push({ bold: true, cells: ['TOTAL', '', '', '', null, '', null, '', ...totals, totals.reduce((a, v) => a + v, 0)] });
+            }
+            sheets.push({
+                name: 'Dépenses',
+                cols: [['Catégorie', 's', 18], ['Intitulé', 's', 28], ['Nature', 's', 10], ['Récurrence', 's', 11], ['Début', 'date', 11], ['Fin', 's', 11], ['Montant saisi', 'eur', 12], ['HT/TTC', 's', 7], ...fys.map(y => [`Ex. ${y}-${String(y + 1).slice(2)}`, 'eur', 12]), ['Total', 'eur', 13]],
+                rows: expRows
+            });
+
+            // 6. Facturation et paiements
+            const delay = Number.isFinite(parseInt(budget.invoiceDelayDays, 10)) ? parseInt(budget.invoiceDelayDays, 10) : 30;
+            const endMode = budget.invoiceDelayMode === 'end';
+            const dueOf = m => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo, 0); d.setDate(d.getDate() + delay); return endMode ? new Date(d.getFullYear(), d.getMonth() + 1, 0) : d; };
+            const today = new Date(); today.setHours(0, 0, 0, 0);
+            const invRows = [];
+            Object.keys(billed || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort().forEach(m => Object.entries(billed[m] || {}).forEach(([p, v]) => {
+                const amount = parseFloat(v) || 0; if (amount <= 0) return;
+                const st = invStatus[`${m}||${p}`] || {};
+                const due = isoToDate(st.due) || dueOf(m);
+                const late = st.paid ? null : Math.floor((today - due) / 86400000);
+                invRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, (fin[p] || {}).client || '', p, amount, due, st.paid ? 'Oui' : 'Non', isoToDate(st.paidDate), late > 0 ? late : null, st.note || '']);
+            }));
+            if (invRows.length) invRows.push({ bold: true, cells: ['TOTAL', '', '', '', invRows.reduce((a, r) => a + r[4], 0), null, '', null, null, ''] });
+            sheets.push({
+                name: 'Facturation',
+                cols: [['Mois facturé (fin)', 'date', 13], ['Exercice', 's', 10], ['Client', 's', 18], ['Projet', 's', 22], ['Montant', 'eur', 12], ['Échéance', 'date', 11], ['Réglée', 's', 7], ['Réglée le', 'date', 11], ['Retard (j)', 'n', 9], ['Note', 's', 25]],
+                rows: invRows
+            });
+
+            // 7. Synthèse par projet
+            const doneByProj = {};
+            logs.forEach(l => { if (l && l.project && l.mainType !== 'Improductif') doneByProj[l.project] = (doneByProj[l.project] || 0) + logSecs(l) / 3600; });
+            const factByProj = {};
+            Object.values(billed || {}).forEach(mo => Object.entries(mo || {}).forEach(([p, v]) => { factByProj[p] = (factByProj[p] || 0) + (parseFloat(v) || 0); }));
+            const unpaidByProj = {};
+            invRows.forEach(r => { if (Array.isArray(r) && r[6] === 'Non') unpaidByProj[r[3]] = (unpaidByProj[r[3]] || 0) + r[4]; });
+            const STATUS = { en_cours: 'En cours', a_venir: 'À venir', termine: 'Terminé' };
+            sheets.push({
+                name: 'Projets',
+                cols: [['Projet', 's', 22], ['Client', 's', 18], ['Statut', 's', 9], ['CA vendu', 'eur', 12], ['CA facturé', 'eur', 12], ['Reste à facturer', 'eur', 13], ['Non encaissé', 'eur', 12], ['H prévues', 'h', 10], ['H faites', 'h', 10], ['H restantes', 'h', 11], ['Taux horaire (€/h)', 'eur', 13], ['Tâches à faire', 'n', 10], ['Suivi en attente', 'n', 11]],
+                rows: projects.map(p => {
+                    const f = fin[p] || {}, ca = parseFloat(f.caVendu) || 0, fa = factByProj[p] || 0, hp = parseFloat(f.tempsPrevuHours) || 0, hd = doneByProj[p] || 0;
+                    return [p, f.client || '', STATUS[f.status || 'en_cours'] || '', ca || null, fa, ca ? ca - fa : null, unpaidByProj[p] || 0, hp || null, hd, hp ? hp - hd : null, hd > 0 ? fa / hd : null,
+                        tasks.filter(t => t && !t.completed && t.mainCategory === 'projet' && t.project === p).length, (follow || []).filter(it => it && it.project === p && it.status !== 'resolved').length];
+                })
+            });
+            // 8. CA prévisionnel : % cumulé saisi dans Compta → CA et heures prévus du mois
+            const progress = readJSON('pwa_compta_progress_data', {});
+            const progMonths = Object.keys(progress || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort();
+            const prevRows = [];
+            const lastPct = {};
+            progMonths.forEach(m => Object.entries(progress[m] || {}).forEach(([p, raw]) => {
+                if (raw === '' || raw === null || raw === undefined || isNaN(parseFloat(raw))) return;
+                const pct = parseFloat(raw), before = lastPct[p] || 0, delta = Math.max(0, pct - before);
+                lastPct[p] = pct;
+                const f = fin[p] || {}, ca = parseFloat(f.caVendu) || 0, hp = parseFloat(f.tempsPrevuHours) || 0;
+                prevRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, f.client || '', p, pct / 100, delta / 100, delta / 100 * ca, delta / 100 * hp, parseFloat((billed[m] || {})[p]) || null]);
+            }));
+            prevRows.sort((a, b) => a[0] - b[0] || String(a[3]).localeCompare(String(b[3]), 'fr'));
+            if (prevRows.length) prevRows.push({ bold: true, cells: ['TOTAL', '', '', '', null, null, prevRows.reduce((a, r) => a + r[6], 0), prevRows.reduce((a, r) => a + r[7], 0), prevRows.reduce((a, r) => a + (r[8] || 0), 0)] });
+            sheets.push({
+                name: 'CA prévisionnel',
+                cols: [['Mois (fin)', 'date', 12], ['Exercice', 's', 10], ['Client', 's', 18], ['Projet', 's', 22], ['% cumulé', 'pct', 10], ['% du mois', 'pct', 10], ['CA prévu', 'eur', 12], ['H prévues', 'h', 10], ['CA facturé', 'eur', 12]],
+                rows: prevRows
+            });
+
+            // 9. Planning : heures prévues par semaine et par projet + capacité
+            const plan = readJSON('pwa_plan_charge', {});
+            const defCap = Number.isFinite(parseFloat(plan.defaultCapacity)) ? parseFloat(plan.defaultCapacity) : 30;
+            const holidays = y => {
+                const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f2 = Math.floor((b + 8) / 25), g = Math.floor((b - f2 + 1) / 3);
+                const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, mm = Math.floor((a + 11 * h + 22 * l) / 451);
+                const easter = new Date(y, Math.floor((h + l - 7 * mm + 114) / 31) - 1, ((h + l - 7 * mm + 114) % 31) + 1);
+                const iso = x => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+                const plus = n => { const x = new Date(easter); x.setDate(x.getDate() + n); return iso(x); };
+                return new Set([`${y}-01-01`, plus(1), `${y}-05-01`, `${y}-05-08`, plus(39), plus(50), `${y}-07-14`, `${y}-08-15`, `${y}-11-01`, `${y}-11-11`, `${y}-12-25`]);
+            };
+            const weekCap = w => {
+                const man = (plan.capacity || {})[w];
+                const mon = mondayOfWeek(w);
+                let off = 0, cg = 0;
+                for (let i = 0; i < 5 && mon; i++) {
+                    const d = new Date(mon); d.setDate(mon.getDate() + i);
+                    const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+                    if (holidays(d.getFullYear()).has(iso)) { off += 1; continue; }
+                    const v = Math.min(1, parseFloat(((monthFin[iso.slice(0, 7)] || {}).dailyConges || {})[iso]) || 0);
+                    off += v; cg += v;
+                }
+                const auto = Math.round(defCap * Math.max(0, 5 - off) / 5 * 2) / 2;
+                return { cap: man !== undefined && man !== null && man !== '' && !isNaN(parseFloat(man)) ? parseFloat(man) : auto, manual: man !== undefined && man !== null && man !== '', cg };
+            };
+            const taskName = Object.fromEntries(tasks.map(t => [String(t.id), t.text || '']));
+            const planRows = [];
+            Object.keys(plan.alloc || {}).filter(w => /^\d{4}-W\d{2}$/.test(w)).sort().forEach(w => {
+                const wk = plan.alloc[w] || {};
+                const tot = Object.values(wk).reduce((a, c) => a + (parseFloat((c || {}).h) || 0), 0);
+                const wc = weekCap(w);
+                Object.entries(wk).forEach(([p, c]) => {
+                    if (!c) return;
+                    planRows.push([mondayOfWeek(w), weekLabel(w), p === '__admin' ? 'Administratif / autre' : p, parseFloat(c.h) || 0, tot, wc.cap, wc.manual ? 'Manuelle' : 'Auto', wc.cg || null,
+                        (c.types || []).join(', '), (c.tasks || []).map(id => taskName[String(id)]).filter(Boolean).join(' ; '), c.note || '']);
+                });
+            });
+            sheets.push({
+                name: 'Planning',
+                cols: [['Lundi', 'date', 11], ['Semaine', 's', 10], ['Projet', 's', 22], ['H prévues', 'h', 10], ['Total semaine', 'h', 11], ['Capacité (h)', 'h', 11], ['Capacité saisie', 's', 12], ['Congés (j)', 'n', 9], ['Types de tâche', 's', 18], ['Tâches prévues', 's', 35], ['Note', 's', 30]],
+                rows: planRows
+            });
+
+            // 10. Tâches terminées
+            sheets.push({
+                name: 'Tâches terminées',
+                cols: [['Terminée le', 'date', 12], ['Projet / catégorie', 's', 22], ['Sous-catégories', 's', 16], ['Tâche', 's', 40], ['Deadline', 's', 10], ['Commentaire', 's', 40]],
+                rows: tasks.filter(t => t && t.completed).sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')))
+                    .map(t => [isoToDate(t.completedAt), t.mainCategory === 'projet' ? (t.project || 'Projet') : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'), (t.subCategories || []).join(', '), t.text || '', weekLabel(t.deadlineWeek), t.comment || ''])
+            });
+
+            // 11. Suivi résolu
+            sheets.push({
+                name: 'Suivi résolu',
+                cols: [['Résolu le', 'date', 11], ['Date demande', 'date', 12], ['Délai (j)', 'n', 8], ['Projet', 's', 20], ['Type', 's', 10], ['Thème', 's', 16], ['Intervenants', 's', 20], ['Intitulé', 's', 40], ['Précisions', 's', 45], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.status === 'resolved')
+                    .sort((a, b) => String(b.resolvedDate || '').localeCompare(String(a.resolvedDate || '')))
+                    .map(it => { const r = isoToDate(it.resolvedDate), d = isoToDate(it.date); return [r, d, r && d ? Math.round((r - d) / 86400000) : null, it.project || '', TYPES[it.type] || 'Sujet', it.theme || '', (it.intervenants || []).join(', '), it.title || '', it.notes || '', it.link || '']; })
+            });
+            return sheets;
+        }
+
+        // ===================== Écriture .xlsx (sans librairie externe) =====================
+        const xmlEsc = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+        const colName = i => { let s = ''; i++; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
+        const excelDate = d => (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(1899, 11, 30)) / 86400000;
+        // styles : 0 normal · 1 en-tête · 2 date · 3 euro · 4 heures · 5 entier · 6 total texte · 7 total euro · 8 total heures
+        const STYLE = { s: 0, date: 2, eur: 3, h: 4, n: 5, pct: 9 };
+        const STYLE_BOLD = { s: 6, date: 6, eur: 7, h: 8, n: 8, pct: 8 };
+        function sheetXml(sh) {
+            const cols = sh.cols;
+            let rowsXml = `<row r="1">${cols.map((c, i) => `<c r="${colName(i)}1" t="inlineStr" s="1"><is><t xml:space="preserve">${xmlEsc(c[0])}</t></is></c>`).join('')}</row>`;
+            sh.rows.forEach((row, ri) => {
+                const r = ri + 2;
+                const bold = !Array.isArray(row) && row.bold;
+                const cells = Array.isArray(row) ? row : row.cells;
+                rowsXml += `<row r="${r}">` + cells.map((v, ci) => {
+                    if (v === null || v === undefined || v === '') return '';
+                    const kind = (cols[ci] || [])[1] || 's';
+                    const ref = `${colName(ci)}${r}`;
+                    const st = (bold ? STYLE_BOLD : STYLE)[kind] ?? 0;
+                    if (v instanceof Date) return isNaN(v) ? '' : `<c r="${ref}" s="${bold ? 6 : 2}"><v>${excelDate(v)}</v></c>`;
+                    if (typeof v === 'number') return isFinite(v) ? `<c r="${ref}" s="${st}"><v>${kind === 'pct' ? Math.round(v * 10000) / 10000 : Math.round(v * 100) / 100}</v></c>` : '';
+                    return `<c r="${ref}" t="inlineStr" s="${bold ? 6 : 0}"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+                }).join('') + '</row>';
+            });
+            const lastRef = `${colName(cols.length - 1)}${Math.max(1, sh.rows.length + 1)}`;
+            return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<cols>${cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c[2] || 12}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${rowsXml}</sheetData>
+${sh.rows.length ? `<autoFilter ref="A1:${lastRef}"/>` : ''}
+</worksheet>`;
+        }
+        function workbookFiles(sheets) {
+            const files = {};
+            const names = sheets.map(s => s.name.replace(/[\\\/\?\*\[\]:]/g, '-').slice(0, 31));
+            files['[Content_Types].xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`;
+            files['_rels/.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
+            files['xl/workbook.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((n, i) => `<sheet name="${xmlEsc(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`;
+            files['xl/_rels/workbook.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+            files['xl/styles.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0\\ &quot;€&quot;"/><numFmt numFmtId="165" formatCode="0.0"/><numFmt numFmtId="166" formatCode="dd/mm/yyyy"/></numFmts>
+<fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="10">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="164" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="165" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+            sheets.forEach((s, i) => { files[`xl/worksheets/sheet${i + 1}.xml`] = sheetXml(s); });
+            return files;
+        }
+        // ZIP « stocké » (sans compression) : lisible par Excel, LibreOffice, Numbers
+        const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+        const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+        function zip(files) {
+            const enc = new TextEncoder();
+            const now = new Date();
+            const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+            const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+            const parts = [], central = [];
+            let offset = 0;
+            Object.entries(files).forEach(([name, text]) => {
+                const nameB = enc.encode(name), data = enc.encode(text), crc = crc32(data);
+                const h = new DataView(new ArrayBuffer(30));
+                h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+                h.setUint16(10, dosTime, true); h.setUint16(12, dosDate, true); h.setUint32(14, crc, true);
+                h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nameB.length, true); h.setUint16(28, 0, true);
+                parts.push(new Uint8Array(h.buffer), nameB, data);
+                const c = new DataView(new ArrayBuffer(46));
+                c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+                c.setUint16(12, dosTime, true); c.setUint16(14, dosDate, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+                c.setUint16(28, nameB.length, true); c.setUint16(30, 0, true); c.setUint16(32, 0, true); c.setUint16(34, 0, true); c.setUint16(36, 0, true); c.setUint32(38, 0, true); c.setUint32(42, offset, true);
+                central.push(new Uint8Array(c.buffer), nameB);
+                offset += 30 + nameB.length + data.length;
+            });
+            const cdSize = central.reduce((a, b) => a + b.length, 0);
+            const end = new DataView(new ArrayBuffer(22));
+            end.setUint32(0, 0x06054b50, true); end.setUint16(8, Object.keys(files).length, true); end.setUint16(10, Object.keys(files).length, true);
+            end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+            return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        }
+
+        function buildBlob() { return zip(workbookFiles(buildSheets())); }
+        // Enregistre dans le dossier lié (si autorisé), sinon télécharge
+        async function save(dirHandle) {
+            const blob = buildBlob();
+            if (dirHandle && dirHandle.queryPermission) {
+                try {
+                    if (await dirHandle.queryPermission({ mode: 'readwrite' }) === 'granted') {
+                        const fh = await dirHandle.getFileHandle(fileName(), { create: true });
+                        const w = await fh.createWritable(); await w.write(blob); await w.close();
+                        return 'dossier';
+                    }
+                } catch (e) { console.warn('Export Excel (dossier) :', e); }
+            }
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = fileName();
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 3000);
+            return 'téléchargement';
+        }
+        window.PWAExcelExport = { buildSheets, buildBlob, save, fileName };
+    })();
+    </script>
+    <!-- ===== Sauvegarde automatique quotidienne (identique sur toutes les pages) ===== -->
+    <script>
+    (function () {
+        if (window.PWAAutoBackup) return;
+        const SET_KEY = 'autobackup_settings', LAST_KEY = 'autobackup_last', LOCK_KEY = 'autobackup_lock', INFO_KEY = 'autobackup_info';
+        const IDB_DB = 'EspaceTravailBackupDB', IDB_STORE = 'handles', IDB_KEY = 'defaultSauvegardeDirHandle';
+        const pad = n => String(n).padStart(2, '0');
+        const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+        const fileName = () => { const d = new Date(); return `sauvegarde_${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.json`; };
+        function getSettings() {
+            let s = {};
+            try { s = JSON.parse(localStorage.getItem(SET_KEY) || 'null') || {}; } catch (e) { s = {}; }
+            return { enabled: s.enabled !== false, time: /^\d{2}:\d{2}$/.test(s.time || '') ? s.time : '11:00', silent: s.silent === true };
+        }
+        function saveSettings(s) {
+            const cur = getSettings();
+            localStorage.setItem(SET_KEY, JSON.stringify({ enabled: s.enabled !== undefined ? !!s.enabled : cur.enabled, time: /^\d{2}:\d{2}$/.test(s.time || '') ? s.time : cur.time, silent: s.silent !== undefined ? !!s.silent : cur.silent }));
+        }
+        function getLastInfo() { try { return JSON.parse(localStorage.getItem(INFO_KEY) || 'null'); } catch (e) { return null; } }
+        // Même contenu que le bouton disquette de l'accueil : tout le stockage local
+        function dump() {
+            const out = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k === LOCK_KEY) continue;
+                const v = localStorage.getItem(k);
+                try { out[k] = JSON.parse(v); } catch (e) { out[k] = v; }
+            }
+            delete out.__export_at; out.__export_at = new Date().toISOString();
+            return JSON.stringify(out, null, 2);
+        }
+        // Dossier « sauvegarde » lié depuis l'accueil (clic droit sur la disquette)
+        function getHandle() {
+            return new Promise(resolve => {
+                if (!window.indexedDB) return resolve(null);
+                let req;
+                try { req = indexedDB.open(IDB_DB, 1); } catch (e) { return resolve(null); }
+                req.onupgradeneeded = e => { const db = e.target.result; if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE); };
+                req.onerror = () => resolve(null);
+                req.onsuccess = () => {
+                    try {
+                        const g = req.result.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(IDB_KEY);
+                        g.onsuccess = () => resolve(g.result || null);
+                        g.onerror = () => resolve(null);
+                    } catch (e) { resolve(null); }
+                };
+            });
+        }
+        async function writeToFolder(handle, text, allowPrompt) {
+            if (!handle || !handle.queryPermission) return false;
+            let perm = await handle.queryPermission({ mode: 'readwrite' });
+            if (perm !== 'granted' && allowPrompt) perm = await handle.requestPermission({ mode: 'readwrite' });
+            if (perm !== 'granted') return false;
+            const fh = await handle.getFileHandle(fileName(), { create: true });
+            const w = await fh.createWritable();
+            await w.write(text);
+            await w.close();
+            return true;
+        }
+        function download(text) {
+            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+            const a = document.createElement('a');
+            a.href = url; a.download = fileName();
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        }
+        function markDone(how, folder) {
+            localStorage.setItem(LAST_KEY, todayStr());
+            localStorage.setItem(INFO_KEY, JSON.stringify({ at: new Date().toISOString(), how, folder: folder || '', file: fileName() }));
+            try { window.dispatchEvent(new CustomEvent('autobackup-done')); } catch (e) {}
+        }
+        function notify(msg, isError) {
+            const el = document.createElement('div');
+            el.textContent = msg;
+            el.style.cssText = `position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:9999;padding:9px 16px;border-radius:12px;font:600 12px system-ui,sans-serif;color:#fff;background:${isError ? '#e11d48' : '#059669'};box-shadow:0 8px 24px rgba(0,0,0,.2);max-width:90vw;text-align:center`;
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 4500);
+        }
+        let bannerShown = false;
+        function showPermissionBanner() {
+            if (bannerShown || document.getElementById('autobackup-banner')) return;
+            bannerShown = true;
+            const b = document.createElement('div');
+            b.id = 'autobackup-banner';
+            b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9998;background:#1e1b4b;color:#fff;border-radius:14px;padding:12px 14px;font:500 12px system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.25);max-width:320px';
+            b.innerHTML = '<div style="font-weight:800;margin-bottom:4px">💾 Sauvegarde automatique du jour</div><div style="opacity:.85;margin-bottom:8px">Le navigateur demande d\'autoriser à nouveau l\'accès au dossier « sauvegarde ».</div><div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap"><button type="button" data-a="silent" title="Ne plus demander : la sauvegarde sera téléchargée automatiquement dans le dossier Téléchargements" style="background:transparent;color:#a5b4fc;border:0;padding:4px 6px;font-weight:700;cursor:pointer;text-decoration:underline">Ne plus demander</button><button type="button" data-a="later" style="background:transparent;color:#c7d2fe;border:1px solid #6366f1;border-radius:8px;padding:4px 10px;font-weight:700;cursor:pointer">Plus tard</button><button type="button" data-a="go" style="background:#6366f1;color:#fff;border:0;border-radius:8px;padding:4px 12px;font-weight:800;cursor:pointer">Sauvegarder</button></div>';
+            b.addEventListener('click', async e => {
+                const a = e.target && e.target.dataset && e.target.dataset.a;
+                if (a === 'later') b.remove();
+                if (a === 'silent') { saveSettings({ silent: true }); b.remove(); await run(false); }
+                if (a === 'go') { b.remove(); await run(true); }
+            });
+            document.body.appendChild(b);
+        }
+        // manual = true : clic de l'utilisateur (le navigateur peut alors demander l'autorisation)
+        async function run(manual) {
+            const text = dump();
+            let handle = null;
+            try { handle = await getHandle(); } catch (e) { handle = null; }
+            if (handle && handle.queryPermission) {
+                try {
+                    if (await writeToFolder(handle, text, !!manual)) {
+                        try { if (window.PWAExcelExport) await window.PWAExcelExport.save(handle); } catch (e) { console.warn('Export Excel :', e); }
+                        markDone('dossier', handle.name);
+                        notify(`Sauvegarde automatique enregistrée : ${handle.name}/${fileName()}`);
+                        return true;
+                    }
+                } catch (e) { console.warn('Sauvegarde automatique (dossier) :', e); }
+                // Mode « sans demander » : téléchargement direct dans Téléchargements, sans fenêtre
+                if (!manual && !getSettings().silent) { showPermissionBanner(); return false; }
+                if (manual === true) { notify("Accès au dossier refusé : sauvegarde téléchargée à la place", true); }
+            }
+            // Aucun dossier lié (ou accès refusé) : téléchargement du fichier
+            download(text);
+            try { if (window.PWAExcelExport) setTimeout(() => window.PWAExcelExport.save(null), 600); } catch (e) { console.warn('Export Excel :', e); }
+            markDone('téléchargement');
+            notify(`Sauvegarde automatique téléchargée : ${fileName()}`);
+            return true;
+        }
+        function isDue() {
+            const s = getSettings();
+            if (!s.enabled) return false;
+            if (localStorage.getItem(LAST_KEY) === todayStr()) return false;
+            const now = new Date();
+            const [h, m] = s.time.split(':').map(Number);
+            return now.getHours() * 60 + now.getMinutes() >= h * 60 + m;
+        }
+        let running = false;
+        async function check() {
+            if (running || !isDue()) return;
+            // Un seul onglet à la fois (verrou de 2 minutes)
+            const lock = parseInt(localStorage.getItem(LOCK_KEY) || '0', 10);
+            if (Date.now() - lock < 120000) return;
+            localStorage.setItem(LOCK_KEY, String(Date.now()));
+            running = true;
+            try { await run(false); } catch (e) { console.warn('Sauvegarde automatique :', e); } finally { running = false; }
+        }
+        window.PWAAutoBackup = { runNow: () => run(true), getSettings, saveSettings, getLastInfo, check };
+        setTimeout(check, 2500);
+        setInterval(check, 60000);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    })();
+    </script>
+</body>
+</html>

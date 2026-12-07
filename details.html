@@ -1,0 +1,1371 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- ===== Mode consultation (téléphone, lecture seule) : actif uniquement sur *.github.io ou avec ?lecture=1 ===== -->
+    <script>
+    (function () {
+        var forced = /[?&]lecture=1/.test(location.search);
+        try { if (forced) sessionStorage.setItem('pwa_ro_forced', '1'); forced = forced || sessionStorage.getItem('pwa_ro_forced') === '1'; } catch (e) {}
+        if (!/\.github\.io$/i.test(location.hostname) && !forced) return;
+        window.PWA_READONLY = true;
+        var S = Storage.prototype, oSet = S.setItem, oGet = S.getItem, oRem = S.removeItem, oClr = S.clear;
+        var importing = false, lastGesture = 0, lastToast = 0;
+        // Réglages d'affichage (filtres, tris, onglets…) : autorisés. Tout le reste (données) : bloqué.
+        var UI_RE = /(_ui|_filters?|_sort|_view|_nav_|_selected|_selection|_tab|_collapsed|_mode|_granularity|_visible|_last_category|_show_|_stats_|_offset|_zoom|^pwa_ro_)/;
+        function allowed(k) { return importing || UI_RE.test(String(k)); }
+        function blocked() {
+            if (Date.now() - lastGesture > 3000 || Date.now() - lastToast < 2500) return;
+            lastToast = Date.now();
+            var t = document.createElement('div');
+            t.textContent = '🔒 Lecture seule : modification non enregistrée';
+            t.style.cssText = 'position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#be123c;color:#fff;font:700 13px system-ui,sans-serif;padding:9px 16px;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.25)';
+            (document.body || document.documentElement).appendChild(t);
+            setTimeout(function () { t.remove(); }, 2600);
+        }
+        S.setItem = function (k, v) { if (this === window.localStorage && !allowed(k)) { blocked(); return; } return oSet.apply(this, arguments); };
+        S.removeItem = function (k) { if (this === window.localStorage && !allowed(k)) { blocked(); return; } return oRem.apply(this, arguments); };
+        S.clear = function () { if (this === window.localStorage && !importing) { blocked(); return; } return oClr.apply(this, arguments); };
+        // Sauvegarde automatique et accès aux dossiers : coupés sur le téléphone
+        S.getItem = function (k) { if (this === window.localStorage && k === 'autobackup_settings') return '{"enabled":false}'; return oGet.apply(this, arguments); };
+        try { window.showDirectoryPicker = undefined; } catch (e) {}
+        ['pointerdown', 'keydown', 'change', 'input', 'drop'].forEach(function (ev) { window.addEventListener(ev, function () { lastGesture = Date.now(); }, true); });
+
+        // Vue « ordinateur » optionnelle (page entière, zoom avec deux doigts)
+        var desktop = oGet.call(localStorage, 'pwa_ro_desktop') === '1';
+        if (desktop) { var vp = document.querySelector('meta[name="viewport"]'); if (vp) vp.setAttribute('content', 'width=1280'); }
+
+        var css = document.createElement('style');
+        css.textContent = '#pwa-ro-bar{position:fixed;left:8px;bottom:8px;z-index:2147483646;display:flex;align-items:center;gap:6px;background:#0f172a;color:#fff;font:600 11px system-ui,sans-serif;padding:6px 8px 6px 10px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.3);max-width:calc(100vw - 16px)}'
+            + '#pwa-ro-bar button{background:#334155;color:#fff;border:0;border-radius:999px;padding:4px 9px;font:700 11px system-ui,sans-serif;cursor:pointer}'
+            + '#pwa-ro-bar button.p{background:#6366f1}'
+            + '#pwa-ro-load{position:fixed;inset:0;z-index:2147483647;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif}'
+            + '#pwa-ro-load .c{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:22px;max-width:420px;box-shadow:0 10px 30px rgba(15,23,42,.08);color:#0f172a}'
+            + '#pwa-ro-load h1{font-size:18px;font-weight:800;margin:0 0 8px}#pwa-ro-load p{font-size:13px;color:#475569;margin:0 0 10px;line-height:1.45}'
+            + '#pwa-ro-load label{display:block;text-align:center;background:#6366f1;color:#fff;font-weight:800;font-size:14px;padding:12px;border-radius:12px;cursor:pointer;margin-top:14px}'
+            + '#pwa-ro-load .err{color:#be123c;font-weight:700;font-size:12px;margin-top:10px}'
+            /* Boutons d'écriture masqués (sauvegarde, import, suppression, glisser-déposer) */
+            + 'button:has(> i.fa-floppy-disk),button:has(> i.fa-file-import),button:has(> i.fa-trash),button:has(> i.fa-trash-can),button:has(> i.fa-trash-alt),#autobackup-status-line,#autobackup-banner,#fp-bulk{display:none!important}';
+        document.documentElement.appendChild(css);
+
+        function fmt(iso) {
+            var d = new Date(iso); if (isNaN(d)) return '?';
+            var p = function (n) { return String(n).padStart(2, '0'); };
+            return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' à ' + p(d.getHours()) + 'h' + p(d.getMinutes());
+        }
+        function meta() { try { return JSON.parse(oGet.call(localStorage, 'pwa_ro_meta') || 'null'); } catch (e) { return null; } }
+
+        function importFile(file, errEl) {
+            var r = new FileReader();
+            r.onload = function () {
+                var data;
+                try { data = JSON.parse(r.result); } catch (e) { errEl.textContent = 'Ce fichier n\'est pas une sauvegarde valide (.json).'; return; }
+                if (data && data.data && typeof data.data === 'object' && !Array.isArray(data.data) && !data.pwa_task_manager_data) data = data.data;
+                if (!data || typeof data !== 'object' || !Object.keys(data).some(function (k) { return /^pwa_/.test(k); })) { errEl.textContent = 'Ce fichier ne contient pas de données de l\'application. Choisissez un fichier sauvegarde_AAAA.MM.JJ.json.'; return; }
+                var at = data.__export_at;
+                if (!at) { var m = /(\d{4})\.(\d{2})\.(\d{2})/.exec(file.name); at = m ? new Date(+m[1], +m[2] - 1, +m[3], 12).toISOString() : new Date(file.lastModified || Date.now()).toISOString(); }
+                var keepDesktop = oGet.call(localStorage, 'pwa_ro_desktop');
+                importing = true;
+                try {
+                    oClr.call(localStorage);
+                    Object.keys(data).forEach(function (k) {
+                        if (/^autobackup_|^__/.test(k)) return;
+                        var v = data[k];
+                        oSet.call(localStorage, k, typeof v === 'string' ? v : JSON.stringify(v));
+                    });
+                    oSet.call(localStorage, 'pwa_ro_meta', JSON.stringify({ at: at, exact: !!data.__export_at, file: file.name, loaded: new Date().toISOString() }));
+                    if (keepDesktop) oSet.call(localStorage, 'pwa_ro_desktop', keepDesktop);
+                } catch (e) { importing = false; errEl.textContent = 'Erreur de chargement : ' + e.message; return; }
+                location.reload();
+            };
+            r.onerror = function () { errEl.textContent = 'Lecture du fichier impossible.'; };
+            r.readAsText(file);
+        }
+        function showLoader(canClose) {
+            var old = document.getElementById('pwa-ro-load'); if (old) old.remove();
+            var w = document.createElement('div'); w.id = 'pwa-ro-load';
+            w.innerHTML = '<div class="c"><h1>📱 Consultation en lecture seule</h1>'
+                + '<p>Chargez la dernière sauvegarde de l\'ordinateur. Les données restent sur ce téléphone et ne sont jamais renvoyées vers l\'ordinateur.</p>'
+                + '<p>Dans le sélecteur : <b>☰ → Drive</b> → dossier <b>sauvegarde</b> → fichier <b>sauvegarde_AAAA.MM.JJ.json</b> le plus récent.</p>'
+                + '<label>Choisir la sauvegarde<input type="file" style="display:none"></label>'
+                + (canClose ? '<p style="text-align:center;margin-top:12px"><a href="#" data-x style="color:#6366f1;font-weight:700;font-size:13px">Annuler</a></p>' : '')
+                + '<div class="err"></div></div>';
+            document.body.appendChild(w);
+            var err = w.querySelector('.err');
+            w.querySelector('input').addEventListener('change', function (e) { var f = e.target.files && e.target.files[0]; if (f) importFile(f, err); });
+            var x = w.querySelector('[data-x]'); if (x) x.addEventListener('click', function (e) { e.preventDefault(); w.remove(); });
+        }
+        function showBar(m) {
+            var b = document.createElement('div'); b.id = 'pwa-ro-bar';
+            var age = (Date.now() - new Date(m.at).getTime()) / 86400000;
+            var when = m.exact ? fmt(m.at) : fmt(m.at).split(' à ')[0];
+            b.innerHTML = '<span>🔒 Lecture seule · données du <b style="color:' + (age > 2 ? '#fda4af' : '#a7f3d0') + '">' + when + '</b></span>'
+                + '<button type="button" class="p" data-a="u">Mettre à jour</button>'
+                + '<button type="button" data-a="v">' + (desktop ? 'Vue mobile' : 'Vue PC') + '</button>';
+            document.body.appendChild(b);
+            b.addEventListener('click', function (e) {
+                var a = e.target.getAttribute && e.target.getAttribute('data-a');
+                if (a === 'u') showLoader(true);
+                if (a === 'v') { oSet.call(localStorage, 'pwa_ro_desktop', desktop ? '0' : '1'); location.reload(); }
+            });
+        }
+        function init() {
+            if (window.top !== window.self || /[?&]embed=/.test(location.search)) return; // fenêtres intégrées : rien à afficher
+            var m = meta();
+            if (!m) showLoader(false); else showBar(m);
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+    })();
+    </script>
+    <title>Journal Détaillé des Tâches</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body { background-color: #f8fafc; font-family: 'Inter', sans-serif; }
+        ::-webkit-scrollbar { width: 8px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+        input[type="number"]::-webkit-inner-spin-button,
+        input[type="number"]::-webkit-outer-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        input[type="number"] {
+            -moz-appearance: textfield;
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col text-gray-800 overflow-hidden">
+
+    <!-- En-tête principal Desktop -->
+    <header class="bg-white shadow-sm px-4 sm:px-6 py-3.5 flex justify-between items-center z-10 relative border-b border-gray-200 flex-shrink-0">
+        <div class="flex items-center gap-3">
+            <div class="bg-indigo-600 text-white p-2 rounded-lg shadow-sm">
+                <i class="fa-solid fa-table-list"></i>
+            </div>
+            <div>
+                <h1 class="text-base sm:text-xl font-bold text-gray-800">Détail des Tâches</h1>
+                <p class="text-[10px] text-gray-400 font-medium hidden sm:block">Relevé complet conforme aux colonnes CSV</p>
+            </div>
+        </div>
+        
+        <!-- Navigation centrale Desktop -->
+        <nav class="hidden xl:flex items-center gap-0.5 absolute left-1/2 transform -translate-x-1/2" aria-label="Navigation principale">
+            <a href="index.html" title="Accueil" aria-label="Accueil" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-house text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Accueil</span></a>
+            <a href="timetracker.html" title="Saisie des heures" aria-label="Saisie des heures" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-stopwatch text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Saisie</span></a>
+            <a href="recap.html" title="Récap" aria-label="Récap" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-pie text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Récap</span></a>
+            <a href="comptabilite.html" title="Compta" aria-label="Compta" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calculator text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Compta</span></a>
+            <a href="projet.html" title="Fiche projet" aria-label="Fiche projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-folder-open text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Projet</span></a>
+            <a href="app.html" title="Tâches" aria-label="Tâches" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-list-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Tâches</span></a>
+            <a href="suivi.html" title="Suivi projet" aria-label="Suivi projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-clipboard-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Suivi</span></a>
+            <a href="gantt.html" title="Planning" aria-label="Planning" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-gantt text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Planning</span></a>
+            <a href="semainier.html" title="Semainier" aria-label="Semainier" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calendar-days text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Semaine</span></a>
+            <a href="donnees_mois.html" title="Données mois" aria-label="Données mois" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-coins text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Mois</span></a>
+            <a href="details.html" title="Détails" aria-label="Détails" aria-current="page" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 bg-emerald-600 text-white shadow-sm"><i class="fa-solid fa-table-list text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Détails</span></a>
+        </nav>
+        
+        <!-- Bouton export CSV -->
+        <div class="flex items-center gap-2">
+            <button onclick="exportVisibleCSV()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 sm:py-2 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors">
+                <i class="fa-solid fa-file-arrow-down"></i>
+                <span class="hidden sm:inline">Exporter</span> CSV
+            </button>
+        </div>
+    </header>
+
+    <!-- Barre de Navigation Mobile Permanente (visible sur smartphone) -->
+    <nav class="xl:hidden bg-white border-b border-gray-200 px-3 py-1.5 flex items-center gap-0.5 overflow-x-auto whitespace-nowrap z-20 shadow-sm scrollbar-hide flex-shrink-0" aria-label="Navigation principale">
+        <a href="index.html" title="Accueil" aria-label="Accueil" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-house text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Accueil</span></a>
+        <a href="timetracker.html" title="Saisie des heures" aria-label="Saisie des heures" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-stopwatch text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Saisie</span></a>
+        <a href="recap.html" title="Récap" aria-label="Récap" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-pie text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Récap</span></a>
+        <a href="comptabilite.html" title="Compta" aria-label="Compta" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calculator text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Compta</span></a>
+        <a href="projet.html" title="Fiche projet" aria-label="Fiche projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-folder-open text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Projet</span></a>
+        <a href="app.html" title="Tâches" aria-label="Tâches" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-list-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Tâches</span></a>
+        <a href="suivi.html" title="Suivi projet" aria-label="Suivi projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-clipboard-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Suivi</span></a>
+        <a href="gantt.html" title="Planning" aria-label="Planning" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-gantt text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Planning</span></a>
+        <a href="semainier.html" title="Semainier" aria-label="Semainier" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calendar-days text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Semaine</span></a>
+        <a href="donnees_mois.html" title="Données mois" aria-label="Données mois" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-coins text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Mois</span></a>
+        <a href="details.html" title="Détails" aria-label="Détails" aria-current="page" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 bg-emerald-600 text-white shadow-sm"><i class="fa-solid fa-table-list text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Détails</span></a>
+    </nav>
+
+    <!-- Contenu principal -->
+    <main class="flex-1 flex flex-col p-4 sm:p-6 max-w-7xl w-full mx-auto overflow-hidden space-y-3 sm:space-y-4">
+
+        <!-- Barre de filtres, tri et statistiques rapides -->
+        <div class="bg-white p-3.5 sm:p-4 rounded-xl shadow-sm border border-gray-200 flex flex-wrap gap-3 sm:gap-4 items-center justify-between flex-shrink-0">
+            <div class="flex flex-wrap items-center gap-2.5 sm:gap-3 flex-1 min-w-[260px]">
+                
+                <!-- Recherche texte -->
+                <div class="relative flex-1 min-w-[170px] max-w-sm">
+                    <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs"></i>
+                    <input type="text" id="filter-search" oninput="renderTable()" placeholder="Rechercher projet, tâche, type..." class="w-full pl-8 pr-3 py-1.5 sm:py-2 text-xs bg-gray-50 border border-gray-200 rounded-lg outline-none focus:ring-1 focus:ring-indigo-500 font-medium">
+                </div>
+
+                <!-- Filtre Projet -->
+                <select id="filter-project" onchange="renderTable()" class="text-xs font-bold bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-1.5 sm:py-2 outline-none text-gray-700 cursor-pointer">
+                    <option value="all">Tous les projets</option>
+                </select>
+
+                <!-- Filtre Mois -->
+                <div class="flex items-center gap-1 bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-xs">
+                    <span class="text-gray-400 font-semibold"><i class="fa-solid fa-calendar"></i></span>
+                    <input type="month" id="filter-month" onchange="renderTable()" class="bg-transparent text-gray-700 font-bold outline-none text-xs cursor-pointer">
+                    <button onclick="clearMonthFilter()" class="text-gray-400 hover:text-rose-500 ml-1" title="Toutes les dates"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+
+                <!-- Bouton de bascule Tri par date (croissant / décroissant) -->
+                <button type="button" onclick="toggleDateSort()" id="btn-date-sort" class="px-2.5 py-1.5 bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded-lg text-xs font-bold text-gray-700 flex items-center gap-1.5 shadow-sm transition-colors" title="Inverser le tri par date">
+                    <i class="fa-solid fa-arrow-down-short-wide text-indigo-600" id="btn-sort-icon"></i>
+                    <span id="btn-sort-text">Plus récent d'abord</span>
+                </button>
+            </div>
+
+            <!-- Indicateurs chiffrés -->
+            <div class="flex items-center gap-2.5 sm:gap-3">
+                <div class="px-2.5 sm:px-3 py-1.5 bg-indigo-50 border border-indigo-100 rounded-lg text-xs font-bold text-indigo-700 flex items-center gap-1.5">
+                    <i class="fa-solid fa-clock"></i>
+                    <span class="hidden sm:inline">Total filtré :</span>
+                    <span id="filtered-total-hours" class="font-mono text-xs sm:text-sm font-black text-indigo-900">0h00</span>
+                    <span id="filtered-decimal-hours" class="text-[10px] text-indigo-500 font-mono hidden sm:inline">(0,00 h)</span>
+                </div>
+
+                <div class="px-2.5 sm:px-3 py-1.5 bg-gray-100 rounded-lg text-xs font-bold text-gray-600" id="filtered-count">
+                    0 tâche
+                </div>
+            </div>
+        </div>
+
+        <!-- Tableau des tâches (Colonnes CSV avec tri et bouton modifier) -->
+        <div class="flex-1 overflow-auto bg-white rounded-xl shadow-sm border border-gray-200 relative">
+            <table class="w-full text-xs text-left text-gray-600 whitespace-nowrap">
+                <thead class="text-[10px] sm:text-[11px] text-gray-700 uppercase bg-gray-50 sticky top-0 shadow-sm z-10 border-b border-gray-200 font-extrabold tracking-wider select-none">
+                    <tr>
+                        <!-- En-tête Jour cliquable pour trier par date -->
+                        <th class="px-3 sm:px-4 py-3 cursor-pointer hover:bg-gray-100 transition-colors group" onclick="toggleDateSort()" title="Cliquer pour trier par date croissante ou décroissante">
+                            <div class="flex items-center gap-1">
+                                <span>Jour</span>
+                                <span id="col-sort-icon" class="text-indigo-600 font-black ml-0.5">▼</span>
+                            </div>
+                        </th>
+                        <th class="px-2 sm:px-3 py-3 text-center">Sem</th>
+                        <th class="px-3 sm:px-5 py-3">Projet</th>
+                        <th class="px-3 sm:px-4 py-3">Type tâche</th>
+                        <th class="px-3 sm:px-4 py-3">Tâche</th>
+                        <th class="px-3 sm:px-5 py-3 w-full">Précisions</th>
+                        <th class="px-3 sm:px-4 py-3 text-right">Durée (h)</th>
+                        <th class="px-2 sm:px-3 py-3 text-center">TS ?</th>
+                        <th class="px-3 sm:px-4 py-3 text-right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="details-table-body" class="divide-y divide-gray-100 font-medium">
+                    <!-- Rempli par JavaScript -->
+                </tbody>
+            </table>
+        </div>
+
+    </main>
+
+    <!-- MODALE : Modifier une Tâche -->
+    <div id="edit-modal" class="fixed inset-0 bg-gray-900 bg-opacity-50 hidden items-center justify-center z-50 px-4 transition-opacity">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col transform transition-all max-h-[90vh]">
+            <div class="px-5 py-3.5 border-b border-gray-100 bg-indigo-50/70 flex justify-between items-center flex-shrink-0">
+                <div class="flex items-center gap-2">
+                    <div class="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs shadow-sm">
+                        <i class="fa-solid fa-pen"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-bold text-gray-800">Modifier la Tâche</h3>
+                        <p class="text-[10px] text-gray-500">Mettez à jour les caractéristiques de ce pointage</p>
+                    </div>
+                </div>
+                <button onclick="closeEditModal()" class="text-gray-400 hover:text-gray-600 p-1">
+                    <i class="fa-solid fa-xmark text-base"></i>
+                </button>
+            </div>
+
+            <div class="p-5 space-y-3.5 overflow-y-auto flex-1">
+                <input type="hidden" id="edit-task-id">
+
+                <!-- Ligne 1 : Date & Projet -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="edit-task-date" class="block text-xs font-bold text-gray-700 mb-1">
+                            Date du pointage <span class="text-rose-500">*</span>
+                        </label>
+                        <input type="date" id="edit-task-date" class="w-full bg-white border border-gray-300 rounded-lg p-2 text-xs font-bold outline-none focus:border-indigo-500 cursor-pointer">
+                    </div>
+                    <div>
+                        <label for="edit-task-project" class="block text-xs font-bold text-gray-700 mb-1">
+                            Projet concerné <span class="text-rose-500">*</span>
+                        </label>
+                        <select id="edit-task-project" class="w-full bg-white border border-gray-300 rounded-lg p-2 text-xs font-bold outline-none focus:border-indigo-500 cursor-pointer">
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Ligne 2 : Type tâche & Tâche -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="edit-task-group" class="block text-xs font-bold text-gray-700 mb-1">
+                            Type de tâche (Groupe)
+                        </label>
+                        <input type="text" id="edit-task-group" placeholder="Ex: EXE, Calcul, PAC, Suivi..." class="w-full bg-white border border-gray-300 rounded-lg p-2 text-xs font-semibold outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label for="edit-task-detail" class="block text-xs font-bold text-gray-700 mb-1">
+                            Intitulé de la tâche
+                        </label>
+                        <input type="text" id="edit-task-detail" placeholder="Ex: 2D EXE, Modélisation, CDD..." class="w-full bg-white border border-gray-300 rounded-lg p-2 text-xs font-semibold outline-none focus:border-indigo-500">
+                    </div>
+                </div>
+
+                <!-- Ligne 3 : Durée (h) & TS -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <div>
+                        <label for="edit-task-hours" class="block text-xs font-bold text-gray-700 mb-1 flex items-center justify-between">
+                            <span>Durée en heures (h) <span class="text-rose-500">*</span></span>
+                            <span class="text-[10px] text-gray-400 font-normal">Ex: 1,5 = 1h30</span>
+                        </label>
+                        <div class="flex items-center gap-1.5 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 focus-within:border-indigo-500">
+                            <input type="number" id="edit-task-hours" step="0.25" min="0.05" placeholder="1.0" class="w-full bg-transparent text-xs font-black text-gray-800 outline-none font-mono">
+                            <span class="text-xs text-gray-400 font-bold">h</span>
+                        </div>
+                    </div>
+                    <div class="pt-5 flex items-center">
+                        <label class="flex items-center gap-2 cursor-pointer text-xs font-bold text-gray-700 bg-gray-50 border border-gray-200 px-3 py-2 rounded-lg hover:bg-gray-100 select-none w-full">
+                            <input type="checkbox" id="edit-task-ts" class="w-4 h-4 text-emerald-600 rounded">
+                            <span>Temps supplémentaire (TS)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Ligne 4 : Commentaires & Précisions -->
+                <div>
+                    <label for="edit-task-comments" class="block text-xs font-bold text-gray-700 mb-1">
+                        Commentaires / Précisions
+                    </label>
+                    <textarea id="edit-task-comments" rows="3" placeholder="Précisions sur les modifications, remarques..." class="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-xs outline-none focus:border-indigo-500 resize-none font-medium"></textarea>
+                </div>
+            </div>
+
+            <div class="px-5 py-3 border-t border-gray-100 bg-gray-50 flex justify-end gap-2 flex-shrink-0">
+                <button type="button" onclick="closeEditModal()" class="px-3.5 py-1.5 bg-gray-200 hover:bg-gray-300 text-gray-700 font-bold rounded-lg text-xs transition-colors">
+                    Annuler
+                </button>
+                <button type="button" onclick="saveTaskEdit()" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-xs shadow-sm flex items-center gap-1.5 transition-colors">
+                    <i class="fa-solid fa-floppy-disk"></i> Enregistrer
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Confirmation Suppression Tâche -->
+    <div id="confirm-modal" class="fixed inset-0 bg-gray-900 bg-opacity-50 hidden items-center justify-center z-50 px-4">
+        <div class="bg-white rounded-xl shadow-2xl max-w-sm w-full p-6 text-center">
+            <div class="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-4 text-xl">
+                <i class="fa-solid fa-trash-can"></i>
+            </div>
+            <h3 class="text-base font-bold text-gray-800 mb-2">Supprimer la tâche</h3>
+            <p class="text-xs text-gray-600 mb-6">Êtes-vous sûr de vouloir supprimer définitivement cette saisie ?</p>
+            <div class="flex gap-3 justify-center">
+                <button onclick="closeConfirmModal(false)" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-lg text-xs">Annuler</button>
+                <button onclick="closeConfirmModal(true)" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-lg text-xs shadow-sm">Supprimer</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="fixed bottom-6 right-6 bg-gray-900 text-white px-5 py-3 rounded-xl shadow-xl z-50 text-xs font-semibold flex items-center gap-2 transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none">
+        <i id="toast-icon" class="fa-solid fa-circle-check text-emerald-400"></i>
+        <span id="toast-message">Action effectuée</span>
+    </div>
+
+    <!-- Logique JavaScript -->
+    <script>
+        const LOGS_KEY = 'pwa_time_logs';
+        const PROJECTS_KEY = 'pwa_projects_data';
+        
+        let logs = [];
+        let projects = [];
+        let taskToDeleteId = null;
+        let dateSortOrder = 'desc'; // 'desc' = plus récent d'abord, 'asc' = plus ancien d'abord
+
+        function loadData() {
+            logs = JSON.parse(localStorage.getItem(LOGS_KEY) || '[]');
+            projects = JSON.parse(localStorage.getItem(PROJECTS_KEY) || '[]');
+            populateProjectFilter();
+            renderTable();
+        }
+
+        // Bascule de l'ordre de tri par date
+        function toggleDateSort() {
+            dateSortOrder = (dateSortOrder === 'desc') ? 'asc' : 'desc';
+            renderTable();
+            showToast(`Tri par date : ${dateSortOrder === 'asc' ? 'Plus ancien d\'abord' : 'Plus récent d\'abord'}`, 'info');
+        }
+
+        function populateProjectFilter() {
+            const select = document.getElementById('filter-project');
+            const currentVal = select.value;
+            select.innerHTML = '<option value="all">Tous les projets</option><option value="Improductif">Improductif</option>';
+            
+            // Collecte tous les noms de projets uniques
+            const projectSet = new Set(projects);
+            logs.forEach(l => {
+                if (l.project && l.project !== 'Improductif' && l.project !== '-') projectSet.add(l.project);
+            });
+
+            Array.from(projectSet).sort().forEach(p => {
+                const opt = document.createElement('option');
+                opt.value = p;
+                opt.textContent = p;
+                select.appendChild(opt);
+            });
+
+            if (currentVal) select.value = currentVal;
+        }
+
+        function clearMonthFilter() {
+            document.getElementById('filter-month').value = '';
+            renderTable();
+        }
+
+        function timeToSeconds(tStr) {
+            if (!tStr) return 0;
+            const parts = tStr.trim().split(':').map(Number);
+            const h = parts[0] || 0;
+            const m = parts[1] || 0;
+            const s = parts[2] || 0;
+            return h * 3600 + m * 60 + s;
+        }
+
+        function getLogDurationInSeconds(log) {
+            if (log.durationSeconds != null) return log.durationSeconds;
+            if (log.start && log.end) {
+                const s = timeToSeconds(log.start);
+                const e = timeToSeconds(log.end);
+                const diff = e - s;
+                return diff > 0 ? diff : 0;
+            }
+            return 0;
+        }
+
+        function getISOWeekNumber(d) {
+            const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+            const dayNum = date.getUTCDay() || 7;
+            date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+            const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+            return Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
+        }
+
+        function formatDurationFromSeconds(totalSecs) {
+            const h = Math.floor(totalSecs / 3600);
+            const m = Math.floor((totalSecs % 3600) / 60);
+            return `${h}h${m.toString().padStart(2, '0')}`;
+        }
+
+        function formatDecimalHours(totalSecs) {
+            return (totalSecs / 3600).toFixed(2).replace('.', ',');
+        }
+
+        function formatSecondsToTimeString(totalSecs) {
+            const h = Math.floor(totalSecs / 3600) % 24;
+            const m = Math.floor((totalSecs % 3600) / 60);
+            const s = totalSecs % 60;
+            return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+        }
+
+        // Rendu du tableau avec tri et boutons modifier/supprimer
+        function renderTable() {
+            const tbody = document.getElementById('details-table-body');
+            tbody.innerHTML = '';
+
+            // Mise à jour des indicateurs visuels de tri
+            const colSortIcon = document.getElementById('col-sort-icon');
+            const btnSortText = document.getElementById('btn-sort-text');
+            const btnSortIcon = document.getElementById('btn-sort-icon');
+
+            if (dateSortOrder === 'asc') {
+                if (colSortIcon) colSortIcon.textContent = '▲';
+                if (btnSortText) btnSortText.textContent = 'Plus ancien d\'abord';
+                if (btnSortIcon) btnSortIcon.className = 'fa-solid fa-arrow-up-short-wide text-indigo-600';
+            } else {
+                if (colSortIcon) colSortIcon.textContent = '▼';
+                if (btnSortText) btnSortText.textContent = 'Plus récent d\'abord';
+                if (btnSortIcon) btnSortIcon.className = 'fa-solid fa-arrow-down-short-wide text-indigo-600';
+            }
+
+            const searchVal = (document.getElementById('filter-search').value || '').toLowerCase().trim();
+            const projectVal = document.getElementById('filter-project').value;
+            const monthVal = document.getElementById('filter-month').value;
+
+            let totalFilteredSecs = 0;
+
+            const filteredLogs = logs.filter(l => {
+                if (monthVal && (!l.date || !l.date.startsWith(monthVal))) return false;
+
+                if (projectVal !== 'all') {
+                    const p = l.project || 'Improductif';
+                    if (p !== projectVal) return false;
+                }
+
+                if (searchVal) {
+                    const strProject = (l.project || '').toLowerCase();
+                    const strGroup = (l.taskGroup || '').toLowerCase();
+                    const strDetail = (l.taskDetail || '').toLowerCase();
+                    const strComments = (l.comments || '').toLowerCase();
+                    const strDate = (l.date || '').toLowerCase();
+                    if (!strProject.includes(searchVal) && !strGroup.includes(searchVal) && !strDetail.includes(searchVal) && !strComments.includes(searchVal) && !strDate.includes(searchVal)) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+
+            // Tri par date (croissant ou décroissant), avec départage par heure de début
+            filteredLogs.sort((a, b) => {
+                const dateA = a.date || '';
+                const dateB = b.date || '';
+                const dateComp = (dateSortOrder === 'asc') ? dateA.localeCompare(dateB) : dateB.localeCompare(dateA);
+                if (dateComp !== 0) return dateComp;
+
+                const startA = a.start || '';
+                const startB = b.start || '';
+                return (dateSortOrder === 'asc') ? startA.localeCompare(startB) : startB.localeCompare(startA);
+            });
+
+            document.getElementById('filtered-count').textContent = `${filteredLogs.length} tâche${filteredLogs.length > 1 ? 's' : ''}`;
+
+            if (filteredLogs.length === 0) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="9" class="px-6 py-12 text-center text-gray-400">
+                            <i class="fa-solid fa-magnifying-glass text-3xl mb-2 opacity-40 block"></i>
+                            Aucune tâche ne correspond à vos critères de recherche.
+                        </td>
+                    </tr>
+                `;
+                document.getElementById('filtered-total-hours').textContent = '0h00';
+                document.getElementById('filtered-decimal-hours').textContent = '(0,00 h)';
+                return;
+            }
+
+            filteredLogs.forEach(log => {
+                const durSec = getLogDurationInSeconds(log);
+                totalFilteredSecs += durSec;
+
+                let dateFormatted = log.date || '-';
+                if (log.date && log.date.includes('-')) {
+                    const [y, m, d] = log.date.split('-');
+                    dateFormatted = `${d}/${m}/${y}`;
+                }
+
+                let weekNum = log.weekNumber;
+                if (!weekNum && log.date) {
+                    weekNum = getISOWeekNumber(new Date(log.date + 'T00:00:00'));
+                }
+
+                const isImprod = (log.project === 'Improductif' || !log.project || log.project === '-');
+
+                const tr = document.createElement('tr');
+                tr.className = "hover:bg-indigo-50/40 transition-colors";
+                tr.innerHTML = `
+                    <td class="px-3 sm:px-4 py-2.5 font-mono font-bold text-gray-700">${dateFormatted}</td>
+                    <td class="px-2 sm:px-3 py-2.5 text-center font-bold text-blue-600 bg-blue-50/40">${weekNum || '-'}</td>
+                    <td class="px-3 sm:px-5 py-2.5 font-bold ${isImprod ? 'text-gray-400' : 'text-gray-800'}">
+                        ${isImprod ? '<i class="fa-solid fa-mug-hot text-gray-400 mr-1.5"></i>Improductif' : '<i class="fa-solid fa-folder text-orange-500 mr-1.5"></i>' + escapeHTML(log.project)}
+                    </td>
+                    <td class="px-3 sm:px-4 py-2.5 text-gray-700 font-semibold">${escapeHTML(log.taskGroup || '-')}</td>
+                    <td class="px-3 sm:px-4 py-2.5 font-semibold text-gray-900">${escapeHTML(log.taskDetail || '-')}</td>
+                    <td class="px-3 sm:px-5 py-2.5 text-gray-500 truncate max-w-xs" title="${escapeHTML(log.comments || '')}">
+                        ${escapeHTML(log.comments || '-')}
+                    </td>
+                    <td class="px-3 sm:px-4 py-2.5 text-right font-mono font-bold text-gray-800 text-xs sm:text-sm">
+                        ${formatDecimalHours(durSec)}
+                    </td>
+                    <td class="px-2 sm:px-3 py-2.5 text-center">
+                        ${log.ts ? '<i class="fa-solid fa-check text-emerald-500 font-bold text-sm"></i>' : ''}
+                    </td>
+                    <td class="px-3 sm:px-4 py-2.5 text-right space-x-1 whitespace-nowrap">
+                        <button onclick="openEditModal('${log.id}')" class="text-blue-500 hover:text-blue-700 p-1 transition-colors" title="Modifier cette tâche">
+                            <i class="fa-solid fa-pen"></i>
+                        </button>
+                        <button onclick="promptDeleteTask('${log.id}')" class="text-gray-400 hover:text-rose-600 p-1 transition-colors" title="Supprimer cette ligne">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+
+            document.getElementById('filtered-total-hours').textContent = formatDurationFromSeconds(totalFilteredSecs);
+            document.getElementById('filtered-decimal-hours').textContent = `(${formatDecimalHours(totalFilteredSecs)} h)`;
+        }
+
+        // --- GESTION DE LA MODALE D'ÉDITION ---
+        function openEditModal(id) {
+            const log = logs.find(l => l.id.toString() === id.toString());
+            if (!log) return;
+
+            document.getElementById('edit-task-id').value = log.id;
+            document.getElementById('edit-task-date').value = log.date || '';
+
+            // Remplissage du sélecteur de projet
+            const pSelect = document.getElementById('edit-task-project');
+            pSelect.innerHTML = '<option value="Improductif">Improductif</option>';
+            
+            const projectSet = new Set(projects);
+            logs.forEach(l => {
+                if (l.project && l.project !== 'Improductif' && l.project !== '-') projectSet.add(l.project);
+            });
+            Array.from(projectSet).sort().forEach(p => {
+                const opt = document.createElement('option');
+                opt.value = p;
+                opt.textContent = p;
+                pSelect.appendChild(opt);
+            });
+
+            const currentProj = log.project || 'Improductif';
+            if (projectSet.has(currentProj) || currentProj === 'Improductif') {
+                pSelect.value = currentProj;
+            } else {
+                const customOpt = document.createElement('option');
+                customOpt.value = currentProj;
+                customOpt.textContent = currentProj;
+                pSelect.appendChild(customOpt);
+                pSelect.value = currentProj;
+            }
+
+            document.getElementById('edit-task-group').value = log.taskGroup || '';
+            document.getElementById('edit-task-detail').value = log.taskDetail || '';
+
+            // Durée en heures décimales
+            const durSecs = getLogDurationInSeconds(log);
+            const hoursDec = (durSecs > 0) ? (durSecs / 3600).toFixed(2) : '1.0';
+            document.getElementById('edit-task-hours').value = parseFloat(hoursDec);
+
+            document.getElementById('edit-task-ts').checked = !!log.ts;
+            document.getElementById('edit-task-comments').value = log.comments || '';
+
+            const modal = document.getElementById('edit-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeEditModal() {
+            const modal = document.getElementById('edit-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function saveTaskEdit() {
+            const id = document.getElementById('edit-task-id').value;
+            const logIndex = logs.findIndex(l => l.id.toString() === id.toString());
+            if (logIndex === -1) return;
+
+            const dateVal = document.getElementById('edit-task-date').value;
+            if (!dateVal) {
+                showToast("Veuillez sélectionner une date valide", "error");
+                return;
+            }
+
+            const projVal = document.getElementById('edit-task-project').value;
+            const groupVal = document.getElementById('edit-task-group').value.trim();
+            const detailVal = document.getElementById('edit-task-detail').value.trim();
+            const hoursVal = parseFloat(document.getElementById('edit-task-hours').value);
+
+            if (isNaN(hoursVal) || hoursVal <= 0) {
+                showToast("Veuillez saisir une durée positive", "error");
+                return;
+            }
+
+            const tsVal = document.getElementById('edit-task-ts').checked;
+            const commentsVal = document.getElementById('edit-task-comments').value.trim();
+            const durSecs = Math.round(hoursVal * 3600);
+
+            // Calcul du numéro de semaine ISO
+            const weekNumber = getISOWeekNumber(new Date(dateVal + 'T00:00:00'));
+
+            // Mise à jour de l'objet log
+            const log = logs[logIndex];
+            log.date = dateVal;
+            log.project = projVal;
+            log.mainType = (projVal === 'Improductif' || projVal === '-' || !projVal) ? 'Improductif' : 'Projet';
+            log.taskGroup = groupVal;
+            log.taskDetail = detailVal;
+            log.comments = commentsVal;
+            log.ts = tsVal;
+            log.durationSeconds = durSecs;
+            log.weekNumber = weekNumber;
+
+            // Mettre à jour l'heure de fin si une heure de début existe
+            if (log.start) {
+                const startSecs = timeToSeconds(log.start);
+                log.end = formatSecondsToTimeString(startSecs + durSecs);
+            } else {
+                log.start = "08:00:00";
+                log.end = formatSecondsToTimeString(8 * 3600 + durSecs);
+            }
+
+            // Sauvegarde dans le localStorage et notification
+            localStorage.setItem(LOGS_KEY, JSON.stringify(logs));
+            window.dispatchEvent(new Event('storage'));
+
+            closeEditModal();
+            populateProjectFilter();
+            renderTable();
+            showToast("Tâche modifiée avec succès", "success");
+        }
+
+        // --- SUPPRESSION AVEC CONFIRMATION ---
+        function promptDeleteTask(id) {
+            taskToDeleteId = id;
+            document.getElementById('confirm-modal').classList.remove('hidden');
+            document.getElementById('confirm-modal').classList.add('flex');
+        }
+
+        function closeConfirmModal(confirmed) {
+            if (confirmed && taskToDeleteId) {
+                logs = logs.filter(l => l.id.toString() !== taskToDeleteId.toString());
+                localStorage.setItem(LOGS_KEY, JSON.stringify(logs));
+                window.dispatchEvent(new Event('storage'));
+                populateProjectFilter();
+                renderTable();
+                showToast("Tâche supprimée du journal", "info");
+            }
+            taskToDeleteId = null;
+            document.getElementById('confirm-modal').classList.add('hidden');
+            document.getElementById('confirm-modal').classList.remove('flex');
+        }
+
+        // --- EXPORT CSV CONFORME ---
+        function exportVisibleCSV() {
+            if (logs.length === 0) return;
+            let csvContent = "Projet;Type tâche;Tâche;Précisions;Durée h;TS ?;Sem;Jour\r\n";
+            
+            logs.forEach(l => {
+                const durSec = getLogDurationInSeconds(l);
+                const durH = (durSec / 3600).toFixed(2).replace('.', ',');
+                
+                let dateFormatted = l.date || '';
+                if (l.date && l.date.includes('-')) {
+                    const [y, m, d] = l.date.split('-');
+                    dateFormatted = `${d}/${m}/${y}`;
+                }
+
+                let weekNum = l.weekNumber || '';
+                if (!weekNum && l.date) {
+                    weekNum = getISOWeekNumber(new Date(l.date + 'T00:00:00'));
+                }
+
+                const row = [
+                    l.project || 'Improductif',
+                    l.taskGroup || '',
+                    l.taskDetail || '',
+                    (l.comments || '').replace(/;/g, ' '),
+                    durH,
+                    l.ts ? 'Oui' : '',
+                    weekNum,
+                    dateFormatted
+                ];
+                csvContent += row.join(';') + "\r\n";
+            });
+
+            const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `export_taches_${new Date().toISOString().split('T')[0]}.csv`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        // Notifications Toast
+        function showToast(message, type = "success") {
+            const toast = document.getElementById('toast');
+            const icon = document.getElementById('toast-icon');
+            document.getElementById('toast-message').textContent = message;
+
+            if (type === "success") {
+                icon.className = "fa-solid fa-circle-check text-emerald-400";
+            } else if (type === "error") {
+                icon.className = "fa-solid fa-triangle-exclamation text-rose-400";
+            } else {
+                icon.className = "fa-solid fa-circle-info text-blue-400";
+            }
+
+            toast.classList.remove('translate-y-20', 'opacity-0');
+            setTimeout(() => {
+                toast.classList.add('translate-y-20', 'opacity-0');
+            }, 2500);
+        }
+
+        function escapeHTML(str) {
+            if (!str) return '';
+            return str.replace(/[&<>'"]/g, 
+                tag => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'}[tag] || tag)
+            );
+        }
+
+        window.addEventListener('storage', (e) => {
+            if (e.key === LOGS_KEY || e.key === PROJECTS_KEY) loadData();
+        });
+
+        loadData();
+    </script>
+    <!-- ===== Export Excel (joint à la sauvegarde quotidienne et à la sauvegarde manuelle) ===== -->
+    <script>
+    (function () {
+        if (window.PWAExcelExport) return;
+        const pad = n => String(n).padStart(2, '0');
+        const readJSON = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } };
+        const fileName = () => { const d = new Date(); return `export_${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.xlsx`; };
+        const nowYM = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+        const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return `${y}-${pad(m)}`; };
+        const fyOf = ym => { const [y, m] = ym.split('-').map(Number); return m < 4 ? y - 1 : y; };
+        const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+        const monthLabel = ym => `${MONTHS[parseInt(ym.slice(5), 10) - 1]} ${ym.slice(0, 4)}`;
+        const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0); };
+        const isoToDate = s => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+        function mondayOfWeek(w) { const [y, n] = String(w).split('-W').map(Number); if (!y || !n) return null; const j4 = new Date(y, 0, 4); const m = new Date(j4); m.setDate(j4.getDate() - ((j4.getDay() + 6) % 7) + (n - 1) * 7); return m; }
+        const weekLabel = w => { const p = String(w || '').split('-W'); return p.length === 2 ? `S${p[1]} ${p[0]}` : ''; };
+        function logSecs(l) {
+            if (l.durationSeconds != null) return Number(l.durationSeconds) || 0;
+            if (!l.start || !l.end) return 0;
+            const t = s => { const [h, m] = String(s).split(':').map(Number); return (h || 0) * 3600 + (m || 0) * 60; };
+            let d = t(l.end) - t(l.start); if (d < 0) d += 86400; return d;
+        }
+        const isRemSet = f => !!f && (f.remSet === true || (f.remSet === undefined && (parseFloat(f.rem) || 0) > 0));
+
+        // ---- Dépenses : mêmes règles que la page Compta ----
+        function migrateExpense(exp) {
+            if (!exp || typeof exp !== 'object' || exp.schemaV >= 2) return exp;
+            const e = { ...exp };
+            const txt = `${e.category || ''} ${e.title || ''}`;
+            if (!e.expKind) e.expKind = (e.isLoyer === true || (e.isLoyer !== false && /loyer/i.test(txt))) ? 'loyer' : (e.isPersoPro === true ? 'properso' : 'pro');
+            const isRec = e.type === 'mensuel' || e.isRecurrent === true;
+            e.isRecurrent = isRec;
+            let start = /^\d{4}-\d{2}-\d{2}$/.test(e.date || '') ? e.date : `${new Date().getFullYear()}-${pad(new Date().getMonth() + 1)}-01`;
+            let end = e.endDate || '';
+            if (isRec) {
+                const scope = e.scope || 'from_this_year';
+                const custom = Array.isArray(e.customYears) ? e.customYears.map(Number).filter(isFinite) : [];
+                const firstFy = scope === 'since_start' ? 2021 : (scope === 'custom' ? (custom.length ? Math.min(...custom) : NaN) : (parseInt(e.startYear) || fyOf(start.slice(0, 7))));
+                if (isFinite(firstFy) && fyOf(start.slice(0, 7)) !== firstFy) start = `${firstFy}-04-01`;
+                if (scope === 'custom' && custom.length && !end) end = `${Math.max(...custom) + 1}-03`;
+            }
+            if (e.expKind !== 'pro' && /^\d{4}-\d{2}$/.test(e.persoStartMonth || '') && e.persoStartMonth > start.slice(0, 7)) start = `${e.persoStartMonth}-01`;
+            e.date = start; e.endDate = isRec ? end : ''; e.schemaV = 2;
+            return e;
+        }
+        const expKind = e => ['pro', 'properso', 'loyer'].includes(e.expKind) ? e.expKind : 'pro';
+        const expStart = e => (e.date || '').slice(0, 7);
+        const isRec = e => e.type === 'mensuel' || e.isRecurrent === true;
+        function expEnd(e) {
+            const s = expStart(e); if (!s) return '';
+            if (!isRec(e)) { const a = Math.max(1, parseInt(e.amortYears) || 1); return a <= 1 ? s : ymAdd(s, a * 12 - 1); }
+            return /^\d{4}-\d{2}$/.test(e.endDate || '') ? e.endDate : '';
+        }
+        function expAmountAt(e, m) {
+            let amt = parseFloat(e.amountHT) || 0;
+            (Array.isArray(e.priceChanges) ? e.priceChanges : []).filter(c => c && /^\d{4}-\d{2}$/.test(c.from || '') && isFinite(parseFloat(c.amount)))
+                .sort((a, b) => a.from.localeCompare(b.from)).forEach(c => { if (c.from <= m) amt = parseFloat(c.amount) || 0; });
+            return amt;
+        }
+        function expCost(e, m) {
+            const s = expStart(e); if (!s || m < s) return 0;
+            const end = expEnd(e); if (end && m > end) return 0;
+            if (e.type === 'mensuel' && e.trackReal === true && m < nowYM())
+                return (Array.isArray(e.realEntries) ? e.realEntries : []).filter(r => r && String(r.date || '').startsWith(m)).reduce((a, r) => a + (parseFloat(r.amount) || 0), 0);
+            const amt = expAmountAt(e, m);
+            if (e.type === 'mensuel') return amt;
+            if (e.isRecurrent === true) return amt / 12;
+            const a = Math.max(1, parseInt(e.amortYears) || 1);
+            return a <= 1 ? amt : amt / (a * 12);
+        }
+
+        // ===================== Feuilles =====================
+        function buildSheets() {
+            const logs = readJSON('pwa_time_logs', []);
+            const monthFin = readJSON('pwa_month_financials', {});
+            const tasks = readJSON('pwa_task_manager_data', []);
+            const follow = readJSON('pwa_project_followup_data', []);
+            const expenses = (readJSON('pwa_compta_expenses_detailed', []) || []).map(migrateExpense).filter(Boolean);
+            const billed = readJSON('pwa_compta_billed_projects', {});
+            const invStatus = readJSON('pwa_compta_invoice_status', {});
+            const budget = readJSON('pwa_compta_budget_data', {});
+            const fin = readJSON('pwa_project_financials', {});
+            const projects = readJSON('pwa_projects_data', []);
+            const projLabel = p => (fin[p] && fin[p].client) ? `${fin[p].client} - ${p}` : p;
+            const sheets = [];
+
+            // 1. Détails (toutes les saisies d'heures)
+            sheets.push({
+                name: 'Détails heures',
+                cols: [['Date', 'date', 11], ['Début', 's', 7], ['Fin', 's', 7], ['Durée (h)', 'h', 9], ['Type', 's', 11], ['Projet', 's', 22], ['Type de tâche', 's', 18], ['Tâche', 's', 22], ['TS', 's', 5], ['Précisions', 's', 45]],
+                rows: logs.filter(l => l && l.date).sort((a, b) => (a.date + (a.start || '')).localeCompare(b.date + (b.start || '')))
+                    .map(l => [isoToDate(l.date), l.start || '', l.end || '', logSecs(l) / 3600, l.mainType || '', l.project || '', l.taskGroup || '', l.taskDetail || '', l.ts ? 'Oui' : '', l.comments || ''])
+            });
+
+            // 2. Rémunération par mois (depuis le premier mois renseigné)
+            const loyerOf = m => expenses.filter(e => expKind(e) === 'loyer').reduce((a, e) => a + expCost(e, m), 0);
+            const achatsOf = m => expenses.filter(e => expKind(e) === 'properso').reduce((a, e) => a + expCost(e, m), 0);
+            const monthKeys = Object.keys(monthFin).filter(k => /^\d{4}-\d{2}$/.test(k) && (isRemSet(monthFin[k]) || (parseFloat(monthFin[k].ca) || 0) > 0)).sort();
+            const remRows = [];
+            if (monthKeys.length) {
+                const last = monthKeys[monthKeys.length - 1] > nowYM() ? monthKeys[monthKeys.length - 1] : nowYM();
+                for (let m = monthKeys[0]; m <= last; m = ymAdd(m, 1)) {
+                    const f = monthFin[m] || {};
+                    const set = isRemSet(f);
+                    const rem = parseFloat(f.rem) || 0;
+                    const loyer = loyerOf(m);
+                    const conges = Object.values(f.dailyConges || {}).reduce((a, v) => a + (parseFloat(v) || 0), 0) || (parseFloat(f.conges) || 0);
+                    remRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, set ? rem : null, set ? 'Oui' : 'Non', loyer, (set ? rem : 0) + loyer, achatsOf(m), parseFloat(f.ca) || 0, conges || null]);
+                }
+            }
+            sheets.push({
+                name: 'Rémunération',
+                cols: [['Mois (fin)', 'date', 12], ['Exercice', 's', 10], ['Rém. nette', 'eur', 12], ['Saisie', 's', 7], ['Loyer', 'eur', 10], ['Rém. + loyer', 'eur', 13], ['Achats pro/perso (HT)', 'eur', 14], ['CA facturé', 'eur', 12], ['Congés (j)', 'n', 9]],
+                rows: remRows
+            });
+
+            // 3. Tâches à faire
+            const fmap = Object.fromEntries((follow || []).map(it => [String(it.id), it]));
+            sheets.push({
+                name: 'Tâches à faire',
+                cols: [['Projet / catégorie', 's', 22], ['Sous-catégories', 's', 16], ['Tâche', 's', 40], ['Deadline', 's', 10], ['Lundi deadline', 'date', 12], ['Urgence', 's', 9], ['Prérequis en attente', 's', 35], ['Commentaire', 's', 40]],
+                rows: tasks.filter(t => t && !t.completed).sort((a, b) => (a.deadlineWeek || '9999').localeCompare(b.deadlineWeek || '9999'))
+                    .map(t => [t.mainCategory === 'projet' ? (t.project || 'Projet') : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'), (t.subCategories || []).join(', '), t.text || '',
+                        weekLabel(t.deadlineWeek), t.deadlineWeek ? mondayOfWeek(t.deadlineWeek) : null, ({ high: 'Haute', medium: 'Moyenne', low: 'Basse' })[t.urgency] || '',
+                        [...(t.prereqIds || []).map(id => fmap[String(id)]).filter(it => it && (it.type === 'diffusion' ? Object.values(it.visas || {}).some(v => /attente/i.test(String(v || ''))) : it.status !== 'resolved')).map(it => it.type === 'diffusion' ? 'VISA : ' + [it.docType, it.numero, it.title].filter(Boolean).join(' ') : it.title), t.prereqText || ''].filter(Boolean).join(' ; '), t.comment || ''])
+            });
+
+            // 4. Suivi non résolu
+            const TYPES = { sujet: 'Sujet', document: 'Document', rex: 'REX', echange: 'Échange', reunion: 'Réunion', note: 'Note', diffusion: 'Diffusion' };
+            sheets.push({
+                name: 'Suivi en attente',
+                cols: [['Projet', 's', 20], ['Type', 's', 10], ['Thème', 's', 16], ['Intervenants', 's', 20], ['Urgence', 's', 9], ['Intitulé', 's', 40], ['Précisions', 's', 45], ['Date demande', 'date', 12], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.status !== 'resolved' && it.type !== 'diffusion')
+                    .sort((a, b) => String(a.project || '').localeCompare(String(b.project || ''), 'fr') || String(a.date || '').localeCompare(String(b.date || '')))
+                    .map(it => [it.project || '', TYPES[it.type] || 'Sujet', it.theme || '', (it.intervenants || []).join(', '), it.urgency === 'urgent' ? 'Urgent' : 'Normal', it.title || '', it.notes || '', isoToDate(it.date), it.link || ''])
+            });
+            // 4 bis. Diffusions (documents diffusés et leurs VISA)
+            sheets.push({
+                name: 'Diffusions',
+                cols: [['Projet', 's', 20], ['Type de document', 's', 16], ['N°', 's', 8], ['Nom', 's', 40], ['Zone', 's', 12], ['Indice', 's', 7], ['Date diffusion', 'date', 12], ['VISA Archi', 's', 16], ['VISA BET', 's', 16], ['VISA BC', 's', 16], ['Précisions', 's', 40], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.type === 'diffusion')
+                    .sort((a, b) => String(a.project || '').localeCompare(String(b.project || ''), 'fr') || String(a.docType || '').localeCompare(String(b.docType || ''), 'fr') || String(a.numero || '').localeCompare(String(b.numero || ''), 'fr', { numeric: true }))
+                    .map(it => [it.project || '', it.docType || '', it.numero || '', it.title || '', it.zone || '', it.indice || '', isoToDate(it.date), (it.visas || {}).archi || 'NC', (it.visas || {}).bet || 'NC', (it.visas || {}).bc || 'NC', it.notes || '', it.link || ''])
+            });
+
+            // 5. Dépenses depuis le début : une ligne par dépense, une colonne par exercice
+            const starts = expenses.map(expStart).filter(Boolean).sort();
+            const fys = [];
+            if (starts.length) for (let y = fyOf(starts[0]); y <= fyOf(nowYM()); y++) fys.push(y);
+            const fyMonths = y => Array.from({ length: 12 }, (_, i) => ymAdd(`${y}-04`, i));
+            const KIND = { pro: 'Pro', properso: 'Pro/perso', loyer: 'Loyer' };
+            const expRows = expenses.map(e => {
+                const per = fys.map(y => fyMonths(y).reduce((a, m) => a + expCost(e, m), 0));
+                return [e.category || '', e.title || '', KIND[expKind(e)], e.type === 'mensuel' ? 'Mensuelle' : (isRec(e) ? 'Annuelle' : 'Ponctuelle'), isoToDate(e.date), expEnd(e) ? monthLabel(expEnd(e)) : '', parseFloat(e.amountHT) || 0, e.priceMode === 'ttc' ? 'TTC' : 'HT', ...per, per.reduce((a, v) => a + v, 0)];
+            }).sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'fr') || String(a[1]).localeCompare(String(b[1]), 'fr'));
+            if (expRows.length) {
+                const totals = fys.map((_, i) => expRows.reduce((a, r) => a + (r[8 + i] || 0), 0));
+                expRows.push({ bold: true, cells: ['TOTAL', '', '', '', null, '', null, '', ...totals, totals.reduce((a, v) => a + v, 0)] });
+            }
+            sheets.push({
+                name: 'Dépenses',
+                cols: [['Catégorie', 's', 18], ['Intitulé', 's', 28], ['Nature', 's', 10], ['Récurrence', 's', 11], ['Début', 'date', 11], ['Fin', 's', 11], ['Montant saisi', 'eur', 12], ['HT/TTC', 's', 7], ...fys.map(y => [`Ex. ${y}-${String(y + 1).slice(2)}`, 'eur', 12]), ['Total', 'eur', 13]],
+                rows: expRows
+            });
+
+            // 6. Facturation et paiements
+            const delay = Number.isFinite(parseInt(budget.invoiceDelayDays, 10)) ? parseInt(budget.invoiceDelayDays, 10) : 30;
+            const endMode = budget.invoiceDelayMode === 'end';
+            const dueOf = m => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo, 0); d.setDate(d.getDate() + delay); return endMode ? new Date(d.getFullYear(), d.getMonth() + 1, 0) : d; };
+            const today = new Date(); today.setHours(0, 0, 0, 0);
+            const invRows = [];
+            Object.keys(billed || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort().forEach(m => Object.entries(billed[m] || {}).forEach(([p, v]) => {
+                const amount = parseFloat(v) || 0; if (amount <= 0) return;
+                const st = invStatus[`${m}||${p}`] || {};
+                const due = isoToDate(st.due) || dueOf(m);
+                const late = st.paid ? null : Math.floor((today - due) / 86400000);
+                invRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, (fin[p] || {}).client || '', p, amount, due, st.paid ? 'Oui' : 'Non', isoToDate(st.paidDate), late > 0 ? late : null, st.note || '']);
+            }));
+            if (invRows.length) invRows.push({ bold: true, cells: ['TOTAL', '', '', '', invRows.reduce((a, r) => a + r[4], 0), null, '', null, null, ''] });
+            sheets.push({
+                name: 'Facturation',
+                cols: [['Mois facturé (fin)', 'date', 13], ['Exercice', 's', 10], ['Client', 's', 18], ['Projet', 's', 22], ['Montant', 'eur', 12], ['Échéance', 'date', 11], ['Réglée', 's', 7], ['Réglée le', 'date', 11], ['Retard (j)', 'n', 9], ['Note', 's', 25]],
+                rows: invRows
+            });
+
+            // 7. Synthèse par projet
+            const doneByProj = {};
+            logs.forEach(l => { if (l && l.project && l.mainType !== 'Improductif') doneByProj[l.project] = (doneByProj[l.project] || 0) + logSecs(l) / 3600; });
+            const factByProj = {};
+            Object.values(billed || {}).forEach(mo => Object.entries(mo || {}).forEach(([p, v]) => { factByProj[p] = (factByProj[p] || 0) + (parseFloat(v) || 0); }));
+            const unpaidByProj = {};
+            invRows.forEach(r => { if (Array.isArray(r) && r[6] === 'Non') unpaidByProj[r[3]] = (unpaidByProj[r[3]] || 0) + r[4]; });
+            const STATUS = { en_cours: 'En cours', a_venir: 'À venir', termine: 'Terminé' };
+            sheets.push({
+                name: 'Projets',
+                cols: [['Projet', 's', 22], ['Client', 's', 18], ['Statut', 's', 9], ['CA vendu', 'eur', 12], ['CA facturé', 'eur', 12], ['Reste à facturer', 'eur', 13], ['Non encaissé', 'eur', 12], ['H prévues', 'h', 10], ['H faites', 'h', 10], ['H restantes', 'h', 11], ['Taux horaire (€/h)', 'eur', 13], ['Tâches à faire', 'n', 10], ['Suivi en attente', 'n', 11]],
+                rows: projects.map(p => {
+                    const f = fin[p] || {}, ca = parseFloat(f.caVendu) || 0, fa = factByProj[p] || 0, hp = parseFloat(f.tempsPrevuHours) || 0, hd = doneByProj[p] || 0;
+                    return [p, f.client || '', STATUS[f.status || 'en_cours'] || '', ca || null, fa, ca ? ca - fa : null, unpaidByProj[p] || 0, hp || null, hd, hp ? hp - hd : null, hd > 0 ? fa / hd : null,
+                        tasks.filter(t => t && !t.completed && t.mainCategory === 'projet' && t.project === p).length, (follow || []).filter(it => it && it.project === p && it.status !== 'resolved').length];
+                })
+            });
+            // 8. CA prévisionnel : % cumulé saisi dans Compta → CA et heures prévus du mois
+            const progress = readJSON('pwa_compta_progress_data', {});
+            const progMonths = Object.keys(progress || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort();
+            const prevRows = [];
+            const lastPct = {};
+            progMonths.forEach(m => Object.entries(progress[m] || {}).forEach(([p, raw]) => {
+                if (raw === '' || raw === null || raw === undefined || isNaN(parseFloat(raw))) return;
+                const pct = parseFloat(raw), before = lastPct[p] || 0, delta = Math.max(0, pct - before);
+                lastPct[p] = pct;
+                const f = fin[p] || {}, ca = parseFloat(f.caVendu) || 0, hp = parseFloat(f.tempsPrevuHours) || 0;
+                prevRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, f.client || '', p, pct / 100, delta / 100, delta / 100 * ca, delta / 100 * hp, parseFloat((billed[m] || {})[p]) || null]);
+            }));
+            prevRows.sort((a, b) => a[0] - b[0] || String(a[3]).localeCompare(String(b[3]), 'fr'));
+            if (prevRows.length) prevRows.push({ bold: true, cells: ['TOTAL', '', '', '', null, null, prevRows.reduce((a, r) => a + r[6], 0), prevRows.reduce((a, r) => a + r[7], 0), prevRows.reduce((a, r) => a + (r[8] || 0), 0)] });
+            sheets.push({
+                name: 'CA prévisionnel',
+                cols: [['Mois (fin)', 'date', 12], ['Exercice', 's', 10], ['Client', 's', 18], ['Projet', 's', 22], ['% cumulé', 'pct', 10], ['% du mois', 'pct', 10], ['CA prévu', 'eur', 12], ['H prévues', 'h', 10], ['CA facturé', 'eur', 12]],
+                rows: prevRows
+            });
+
+            // 9. Planning : heures prévues par semaine et par projet + capacité
+            const plan = readJSON('pwa_plan_charge', {});
+            const defCap = Number.isFinite(parseFloat(plan.defaultCapacity)) ? parseFloat(plan.defaultCapacity) : 30;
+            const holidays = y => {
+                const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f2 = Math.floor((b + 8) / 25), g = Math.floor((b - f2 + 1) / 3);
+                const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, mm = Math.floor((a + 11 * h + 22 * l) / 451);
+                const easter = new Date(y, Math.floor((h + l - 7 * mm + 114) / 31) - 1, ((h + l - 7 * mm + 114) % 31) + 1);
+                const iso = x => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+                const plus = n => { const x = new Date(easter); x.setDate(x.getDate() + n); return iso(x); };
+                return new Set([`${y}-01-01`, plus(1), `${y}-05-01`, `${y}-05-08`, plus(39), plus(50), `${y}-07-14`, `${y}-08-15`, `${y}-11-01`, `${y}-11-11`, `${y}-12-25`]);
+            };
+            const weekCap = w => {
+                const man = (plan.capacity || {})[w];
+                const mon = mondayOfWeek(w);
+                let off = 0, cg = 0;
+                for (let i = 0; i < 5 && mon; i++) {
+                    const d = new Date(mon); d.setDate(mon.getDate() + i);
+                    const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+                    if (holidays(d.getFullYear()).has(iso)) { off += 1; continue; }
+                    const v = Math.min(1, parseFloat(((monthFin[iso.slice(0, 7)] || {}).dailyConges || {})[iso]) || 0);
+                    off += v; cg += v;
+                }
+                const auto = Math.round(defCap * Math.max(0, 5 - off) / 5 * 2) / 2;
+                return { cap: man !== undefined && man !== null && man !== '' && !isNaN(parseFloat(man)) ? parseFloat(man) : auto, manual: man !== undefined && man !== null && man !== '', cg };
+            };
+            const taskName = Object.fromEntries(tasks.map(t => [String(t.id), t.text || '']));
+            const planRows = [];
+            Object.keys(plan.alloc || {}).filter(w => /^\d{4}-W\d{2}$/.test(w)).sort().forEach(w => {
+                const wk = plan.alloc[w] || {};
+                const tot = Object.values(wk).reduce((a, c) => a + (parseFloat((c || {}).h) || 0), 0);
+                const wc = weekCap(w);
+                Object.entries(wk).forEach(([p, c]) => {
+                    if (!c) return;
+                    planRows.push([mondayOfWeek(w), weekLabel(w), p === '__admin' ? 'Administratif / autre' : p, parseFloat(c.h) || 0, tot, wc.cap, wc.manual ? 'Manuelle' : 'Auto', wc.cg || null,
+                        (c.types || []).join(', '), (c.tasks || []).map(id => taskName[String(id)]).filter(Boolean).join(' ; '), c.note || '']);
+                });
+            });
+            sheets.push({
+                name: 'Planning',
+                cols: [['Lundi', 'date', 11], ['Semaine', 's', 10], ['Projet', 's', 22], ['H prévues', 'h', 10], ['Total semaine', 'h', 11], ['Capacité (h)', 'h', 11], ['Capacité saisie', 's', 12], ['Congés (j)', 'n', 9], ['Types de tâche', 's', 18], ['Tâches prévues', 's', 35], ['Note', 's', 30]],
+                rows: planRows
+            });
+
+            // 10. Tâches terminées
+            sheets.push({
+                name: 'Tâches terminées',
+                cols: [['Terminée le', 'date', 12], ['Projet / catégorie', 's', 22], ['Sous-catégories', 's', 16], ['Tâche', 's', 40], ['Deadline', 's', 10], ['Commentaire', 's', 40]],
+                rows: tasks.filter(t => t && t.completed).sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')))
+                    .map(t => [isoToDate(t.completedAt), t.mainCategory === 'projet' ? (t.project || 'Projet') : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'), (t.subCategories || []).join(', '), t.text || '', weekLabel(t.deadlineWeek), t.comment || ''])
+            });
+
+            // 11. Suivi résolu
+            sheets.push({
+                name: 'Suivi résolu',
+                cols: [['Résolu le', 'date', 11], ['Date demande', 'date', 12], ['Délai (j)', 'n', 8], ['Projet', 's', 20], ['Type', 's', 10], ['Thème', 's', 16], ['Intervenants', 's', 20], ['Intitulé', 's', 40], ['Précisions', 's', 45], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.status === 'resolved')
+                    .sort((a, b) => String(b.resolvedDate || '').localeCompare(String(a.resolvedDate || '')))
+                    .map(it => { const r = isoToDate(it.resolvedDate), d = isoToDate(it.date); return [r, d, r && d ? Math.round((r - d) / 86400000) : null, it.project || '', TYPES[it.type] || 'Sujet', it.theme || '', (it.intervenants || []).join(', '), it.title || '', it.notes || '', it.link || '']; })
+            });
+            return sheets;
+        }
+
+        // ===================== Écriture .xlsx (sans librairie externe) =====================
+        const xmlEsc = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+        const colName = i => { let s = ''; i++; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
+        const excelDate = d => (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(1899, 11, 30)) / 86400000;
+        // styles : 0 normal · 1 en-tête · 2 date · 3 euro · 4 heures · 5 entier · 6 total texte · 7 total euro · 8 total heures
+        const STYLE = { s: 0, date: 2, eur: 3, h: 4, n: 5, pct: 9 };
+        const STYLE_BOLD = { s: 6, date: 6, eur: 7, h: 8, n: 8, pct: 8 };
+        function sheetXml(sh) {
+            const cols = sh.cols;
+            let rowsXml = `<row r="1">${cols.map((c, i) => `<c r="${colName(i)}1" t="inlineStr" s="1"><is><t xml:space="preserve">${xmlEsc(c[0])}</t></is></c>`).join('')}</row>`;
+            sh.rows.forEach((row, ri) => {
+                const r = ri + 2;
+                const bold = !Array.isArray(row) && row.bold;
+                const cells = Array.isArray(row) ? row : row.cells;
+                rowsXml += `<row r="${r}">` + cells.map((v, ci) => {
+                    if (v === null || v === undefined || v === '') return '';
+                    const kind = (cols[ci] || [])[1] || 's';
+                    const ref = `${colName(ci)}${r}`;
+                    const st = (bold ? STYLE_BOLD : STYLE)[kind] ?? 0;
+                    if (v instanceof Date) return isNaN(v) ? '' : `<c r="${ref}" s="${bold ? 6 : 2}"><v>${excelDate(v)}</v></c>`;
+                    if (typeof v === 'number') return isFinite(v) ? `<c r="${ref}" s="${st}"><v>${kind === 'pct' ? Math.round(v * 10000) / 10000 : Math.round(v * 100) / 100}</v></c>` : '';
+                    return `<c r="${ref}" t="inlineStr" s="${bold ? 6 : 0}"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+                }).join('') + '</row>';
+            });
+            const lastRef = `${colName(cols.length - 1)}${Math.max(1, sh.rows.length + 1)}`;
+            return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<cols>${cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c[2] || 12}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${rowsXml}</sheetData>
+${sh.rows.length ? `<autoFilter ref="A1:${lastRef}"/>` : ''}
+</worksheet>`;
+        }
+        function workbookFiles(sheets) {
+            const files = {};
+            const names = sheets.map(s => s.name.replace(/[\\\/\?\*\[\]:]/g, '-').slice(0, 31));
+            files['[Content_Types].xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`;
+            files['_rels/.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
+            files['xl/workbook.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((n, i) => `<sheet name="${xmlEsc(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`;
+            files['xl/_rels/workbook.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+            files['xl/styles.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0\\ &quot;€&quot;"/><numFmt numFmtId="165" formatCode="0.0"/><numFmt numFmtId="166" formatCode="dd/mm/yyyy"/></numFmts>
+<fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="10">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="164" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="165" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+            sheets.forEach((s, i) => { files[`xl/worksheets/sheet${i + 1}.xml`] = sheetXml(s); });
+            return files;
+        }
+        // ZIP « stocké » (sans compression) : lisible par Excel, LibreOffice, Numbers
+        const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+        const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+        function zip(files) {
+            const enc = new TextEncoder();
+            const now = new Date();
+            const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+            const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+            const parts = [], central = [];
+            let offset = 0;
+            Object.entries(files).forEach(([name, text]) => {
+                const nameB = enc.encode(name), data = enc.encode(text), crc = crc32(data);
+                const h = new DataView(new ArrayBuffer(30));
+                h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+                h.setUint16(10, dosTime, true); h.setUint16(12, dosDate, true); h.setUint32(14, crc, true);
+                h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nameB.length, true); h.setUint16(28, 0, true);
+                parts.push(new Uint8Array(h.buffer), nameB, data);
+                const c = new DataView(new ArrayBuffer(46));
+                c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+                c.setUint16(12, dosTime, true); c.setUint16(14, dosDate, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+                c.setUint16(28, nameB.length, true); c.setUint16(30, 0, true); c.setUint16(32, 0, true); c.setUint16(34, 0, true); c.setUint16(36, 0, true); c.setUint32(38, 0, true); c.setUint32(42, offset, true);
+                central.push(new Uint8Array(c.buffer), nameB);
+                offset += 30 + nameB.length + data.length;
+            });
+            const cdSize = central.reduce((a, b) => a + b.length, 0);
+            const end = new DataView(new ArrayBuffer(22));
+            end.setUint32(0, 0x06054b50, true); end.setUint16(8, Object.keys(files).length, true); end.setUint16(10, Object.keys(files).length, true);
+            end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+            return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        }
+
+        function buildBlob() { return zip(workbookFiles(buildSheets())); }
+        // Enregistre dans le dossier lié (si autorisé), sinon télécharge
+        async function save(dirHandle) {
+            const blob = buildBlob();
+            if (dirHandle && dirHandle.queryPermission) {
+                try {
+                    if (await dirHandle.queryPermission({ mode: 'readwrite' }) === 'granted') {
+                        const fh = await dirHandle.getFileHandle(fileName(), { create: true });
+                        const w = await fh.createWritable(); await w.write(blob); await w.close();
+                        return 'dossier';
+                    }
+                } catch (e) { console.warn('Export Excel (dossier) :', e); }
+            }
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = fileName();
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 3000);
+            return 'téléchargement';
+        }
+        window.PWAExcelExport = { buildSheets, buildBlob, save, fileName };
+    })();
+    </script>
+    <!-- ===== Sauvegarde automatique quotidienne (identique sur toutes les pages) ===== -->
+    <script>
+    (function () {
+        if (window.PWAAutoBackup) return;
+        const SET_KEY = 'autobackup_settings', LAST_KEY = 'autobackup_last', LOCK_KEY = 'autobackup_lock', INFO_KEY = 'autobackup_info';
+        const IDB_DB = 'EspaceTravailBackupDB', IDB_STORE = 'handles', IDB_KEY = 'defaultSauvegardeDirHandle';
+        const pad = n => String(n).padStart(2, '0');
+        const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+        const fileName = () => { const d = new Date(); return `sauvegarde_${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.json`; };
+        function getSettings() {
+            let s = {};
+            try { s = JSON.parse(localStorage.getItem(SET_KEY) || 'null') || {}; } catch (e) { s = {}; }
+            return { enabled: s.enabled !== false, time: /^\d{2}:\d{2}$/.test(s.time || '') ? s.time : '11:00', silent: s.silent === true };
+        }
+        function saveSettings(s) {
+            const cur = getSettings();
+            localStorage.setItem(SET_KEY, JSON.stringify({ enabled: s.enabled !== undefined ? !!s.enabled : cur.enabled, time: /^\d{2}:\d{2}$/.test(s.time || '') ? s.time : cur.time, silent: s.silent !== undefined ? !!s.silent : cur.silent }));
+        }
+        function getLastInfo() { try { return JSON.parse(localStorage.getItem(INFO_KEY) || 'null'); } catch (e) { return null; } }
+        // Même contenu que le bouton disquette de l'accueil : tout le stockage local
+        function dump() {
+            const out = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k === LOCK_KEY) continue;
+                const v = localStorage.getItem(k);
+                try { out[k] = JSON.parse(v); } catch (e) { out[k] = v; }
+            }
+            delete out.__export_at; out.__export_at = new Date().toISOString();
+            return JSON.stringify(out, null, 2);
+        }
+        // Dossier « sauvegarde » lié depuis l'accueil (clic droit sur la disquette)
+        function getHandle() {
+            return new Promise(resolve => {
+                if (!window.indexedDB) return resolve(null);
+                let req;
+                try { req = indexedDB.open(IDB_DB, 1); } catch (e) { return resolve(null); }
+                req.onupgradeneeded = e => { const db = e.target.result; if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE); };
+                req.onerror = () => resolve(null);
+                req.onsuccess = () => {
+                    try {
+                        const g = req.result.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(IDB_KEY);
+                        g.onsuccess = () => resolve(g.result || null);
+                        g.onerror = () => resolve(null);
+                    } catch (e) { resolve(null); }
+                };
+            });
+        }
+        async function writeToFolder(handle, text, allowPrompt) {
+            if (!handle || !handle.queryPermission) return false;
+            let perm = await handle.queryPermission({ mode: 'readwrite' });
+            if (perm !== 'granted' && allowPrompt) perm = await handle.requestPermission({ mode: 'readwrite' });
+            if (perm !== 'granted') return false;
+            const fh = await handle.getFileHandle(fileName(), { create: true });
+            const w = await fh.createWritable();
+            await w.write(text);
+            await w.close();
+            return true;
+        }
+        function download(text) {
+            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+            const a = document.createElement('a');
+            a.href = url; a.download = fileName();
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        }
+        function markDone(how, folder) {
+            localStorage.setItem(LAST_KEY, todayStr());
+            localStorage.setItem(INFO_KEY, JSON.stringify({ at: new Date().toISOString(), how, folder: folder || '', file: fileName() }));
+            try { window.dispatchEvent(new CustomEvent('autobackup-done')); } catch (e) {}
+        }
+        function notify(msg, isError) {
+            const el = document.createElement('div');
+            el.textContent = msg;
+            el.style.cssText = `position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:9999;padding:9px 16px;border-radius:12px;font:600 12px system-ui,sans-serif;color:#fff;background:${isError ? '#e11d48' : '#059669'};box-shadow:0 8px 24px rgba(0,0,0,.2);max-width:90vw;text-align:center`;
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 4500);
+        }
+        let bannerShown = false;
+        function showPermissionBanner() {
+            if (bannerShown || document.getElementById('autobackup-banner')) return;
+            bannerShown = true;
+            const b = document.createElement('div');
+            b.id = 'autobackup-banner';
+            b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9998;background:#1e1b4b;color:#fff;border-radius:14px;padding:12px 14px;font:500 12px system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.25);max-width:320px';
+            b.innerHTML = '<div style="font-weight:800;margin-bottom:4px">💾 Sauvegarde automatique du jour</div><div style="opacity:.85;margin-bottom:8px">Le navigateur demande d\'autoriser à nouveau l\'accès au dossier « sauvegarde ».</div><div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap"><button type="button" data-a="silent" title="Ne plus demander : la sauvegarde sera téléchargée automatiquement dans le dossier Téléchargements" style="background:transparent;color:#a5b4fc;border:0;padding:4px 6px;font-weight:700;cursor:pointer;text-decoration:underline">Ne plus demander</button><button type="button" data-a="later" style="background:transparent;color:#c7d2fe;border:1px solid #6366f1;border-radius:8px;padding:4px 10px;font-weight:700;cursor:pointer">Plus tard</button><button type="button" data-a="go" style="background:#6366f1;color:#fff;border:0;border-radius:8px;padding:4px 12px;font-weight:800;cursor:pointer">Sauvegarder</button></div>';
+            b.addEventListener('click', async e => {
+                const a = e.target && e.target.dataset && e.target.dataset.a;
+                if (a === 'later') b.remove();
+                if (a === 'silent') { saveSettings({ silent: true }); b.remove(); await run(false); }
+                if (a === 'go') { b.remove(); await run(true); }
+            });
+            document.body.appendChild(b);
+        }
+        // manual = true : clic de l'utilisateur (le navigateur peut alors demander l'autorisation)
+        async function run(manual) {
+            const text = dump();
+            let handle = null;
+            try { handle = await getHandle(); } catch (e) { handle = null; }
+            if (handle && handle.queryPermission) {
+                try {
+                    if (await writeToFolder(handle, text, !!manual)) {
+                        try { if (window.PWAExcelExport) await window.PWAExcelExport.save(handle); } catch (e) { console.warn('Export Excel :', e); }
+                        markDone('dossier', handle.name);
+                        notify(`Sauvegarde automatique enregistrée : ${handle.name}/${fileName()}`);
+                        return true;
+                    }
+                } catch (e) { console.warn('Sauvegarde automatique (dossier) :', e); }
+                // Mode « sans demander » : téléchargement direct dans Téléchargements, sans fenêtre
+                if (!manual && !getSettings().silent) { showPermissionBanner(); return false; }
+                if (manual === true) { notify("Accès au dossier refusé : sauvegarde téléchargée à la place", true); }
+            }
+            // Aucun dossier lié (ou accès refusé) : téléchargement du fichier
+            download(text);
+            try { if (window.PWAExcelExport) setTimeout(() => window.PWAExcelExport.save(null), 600); } catch (e) { console.warn('Export Excel :', e); }
+            markDone('téléchargement');
+            notify(`Sauvegarde automatique téléchargée : ${fileName()}`);
+            return true;
+        }
+        function isDue() {
+            const s = getSettings();
+            if (!s.enabled) return false;
+            if (localStorage.getItem(LAST_KEY) === todayStr()) return false;
+            const now = new Date();
+            const [h, m] = s.time.split(':').map(Number);
+            return now.getHours() * 60 + now.getMinutes() >= h * 60 + m;
+        }
+        let running = false;
+        async function check() {
+            if (running || !isDue()) return;
+            // Un seul onglet à la fois (verrou de 2 minutes)
+            const lock = parseInt(localStorage.getItem(LOCK_KEY) || '0', 10);
+            if (Date.now() - lock < 120000) return;
+            localStorage.setItem(LOCK_KEY, String(Date.now()));
+            running = true;
+            try { await run(false); } catch (e) { console.warn('Sauvegarde automatique :', e); } finally { running = false; }
+        }
+        window.PWAAutoBackup = { runNow: () => run(true), getSettings, saveSettings, getLastInfo, check };
+        setTimeout(check, 2500);
+        setInterval(check, 60000);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    })();
+    </script>
+</body>
+</html>

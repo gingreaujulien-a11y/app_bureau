@@ -1,0 +1,1981 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- ===== Mode consultation (téléphone, lecture seule) : actif uniquement sur *.github.io ou avec ?lecture=1 ===== -->
+    <script>
+    (function () {
+        var forced = /[?&]lecture=1/.test(location.search);
+        try { if (forced) sessionStorage.setItem('pwa_ro_forced', '1'); forced = forced || sessionStorage.getItem('pwa_ro_forced') === '1'; } catch (e) {}
+        if (!/\.github\.io$/i.test(location.hostname) && !forced) return;
+        window.PWA_READONLY = true;
+        var S = Storage.prototype, oSet = S.setItem, oGet = S.getItem, oRem = S.removeItem, oClr = S.clear;
+        var importing = false, lastGesture = 0, lastToast = 0;
+        // Réglages d'affichage (filtres, tris, onglets…) : autorisés. Tout le reste (données) : bloqué.
+        var UI_RE = /(_ui|_filters?|_sort|_view|_nav_|_selected|_selection|_tab|_collapsed|_mode|_granularity|_visible|_last_category|_show_|_stats_|_offset|_zoom|^pwa_ro_)/;
+        function allowed(k) { return importing || UI_RE.test(String(k)); }
+        function blocked() {
+            if (Date.now() - lastGesture > 3000 || Date.now() - lastToast < 2500) return;
+            lastToast = Date.now();
+            var t = document.createElement('div');
+            t.textContent = '🔒 Lecture seule : modification non enregistrée';
+            t.style.cssText = 'position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#be123c;color:#fff;font:700 13px system-ui,sans-serif;padding:9px 16px;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.25)';
+            (document.body || document.documentElement).appendChild(t);
+            setTimeout(function () { t.remove(); }, 2600);
+        }
+        S.setItem = function (k, v) { if (this === window.localStorage && !allowed(k)) { blocked(); return; } return oSet.apply(this, arguments); };
+        S.removeItem = function (k) { if (this === window.localStorage && !allowed(k)) { blocked(); return; } return oRem.apply(this, arguments); };
+        S.clear = function () { if (this === window.localStorage && !importing) { blocked(); return; } return oClr.apply(this, arguments); };
+        // Sauvegarde automatique et accès aux dossiers : coupés sur le téléphone
+        S.getItem = function (k) { if (this === window.localStorage && k === 'autobackup_settings') return '{"enabled":false}'; return oGet.apply(this, arguments); };
+        try { window.showDirectoryPicker = undefined; } catch (e) {}
+        ['pointerdown', 'keydown', 'change', 'input', 'drop'].forEach(function (ev) { window.addEventListener(ev, function () { lastGesture = Date.now(); }, true); });
+
+        // Vue « ordinateur » optionnelle (page entière, zoom avec deux doigts)
+        var desktop = oGet.call(localStorage, 'pwa_ro_desktop') === '1';
+        if (desktop) { var vp = document.querySelector('meta[name="viewport"]'); if (vp) vp.setAttribute('content', 'width=1280'); }
+
+        var css = document.createElement('style');
+        css.textContent = '#pwa-ro-bar{position:fixed;left:8px;bottom:8px;z-index:2147483646;display:flex;align-items:center;gap:6px;background:#0f172a;color:#fff;font:600 11px system-ui,sans-serif;padding:6px 8px 6px 10px;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.3);max-width:calc(100vw - 16px)}'
+            + '#pwa-ro-bar button{background:#334155;color:#fff;border:0;border-radius:999px;padding:4px 9px;font:700 11px system-ui,sans-serif;cursor:pointer}'
+            + '#pwa-ro-bar button.p{background:#6366f1}'
+            + '#pwa-ro-load{position:fixed;inset:0;z-index:2147483647;background:#f8fafc;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,sans-serif}'
+            + '#pwa-ro-load .c{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:22px;max-width:420px;box-shadow:0 10px 30px rgba(15,23,42,.08);color:#0f172a}'
+            + '#pwa-ro-load h1{font-size:18px;font-weight:800;margin:0 0 8px}#pwa-ro-load p{font-size:13px;color:#475569;margin:0 0 10px;line-height:1.45}'
+            + '#pwa-ro-load label{display:block;text-align:center;background:#6366f1;color:#fff;font-weight:800;font-size:14px;padding:12px;border-radius:12px;cursor:pointer;margin-top:14px}'
+            + '#pwa-ro-load .err{color:#be123c;font-weight:700;font-size:12px;margin-top:10px}'
+            /* Boutons d'écriture masqués (sauvegarde, import, suppression, glisser-déposer) */
+            + 'button:has(> i.fa-floppy-disk),button:has(> i.fa-file-import),button:has(> i.fa-trash),button:has(> i.fa-trash-can),button:has(> i.fa-trash-alt),#autobackup-status-line,#autobackup-banner,#fp-bulk{display:none!important}';
+        document.documentElement.appendChild(css);
+
+        function fmt(iso) {
+            var d = new Date(iso); if (isNaN(d)) return '?';
+            var p = function (n) { return String(n).padStart(2, '0'); };
+            return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' à ' + p(d.getHours()) + 'h' + p(d.getMinutes());
+        }
+        function meta() { try { return JSON.parse(oGet.call(localStorage, 'pwa_ro_meta') || 'null'); } catch (e) { return null; } }
+
+        function importFile(file, errEl) {
+            var r = new FileReader();
+            r.onload = function () {
+                var data;
+                try { data = JSON.parse(r.result); } catch (e) { errEl.textContent = 'Ce fichier n\'est pas une sauvegarde valide (.json).'; return; }
+                if (data && data.data && typeof data.data === 'object' && !Array.isArray(data.data) && !data.pwa_task_manager_data) data = data.data;
+                if (!data || typeof data !== 'object' || !Object.keys(data).some(function (k) { return /^pwa_/.test(k); })) { errEl.textContent = 'Ce fichier ne contient pas de données de l\'application. Choisissez un fichier sauvegarde_AAAA.MM.JJ.json.'; return; }
+                var at = data.__export_at;
+                if (!at) { var m = /(\d{4})\.(\d{2})\.(\d{2})/.exec(file.name); at = m ? new Date(+m[1], +m[2] - 1, +m[3], 12).toISOString() : new Date(file.lastModified || Date.now()).toISOString(); }
+                var keepDesktop = oGet.call(localStorage, 'pwa_ro_desktop');
+                importing = true;
+                try {
+                    oClr.call(localStorage);
+                    Object.keys(data).forEach(function (k) {
+                        if (/^autobackup_|^__/.test(k)) return;
+                        var v = data[k];
+                        oSet.call(localStorage, k, typeof v === 'string' ? v : JSON.stringify(v));
+                    });
+                    oSet.call(localStorage, 'pwa_ro_meta', JSON.stringify({ at: at, exact: !!data.__export_at, file: file.name, loaded: new Date().toISOString() }));
+                    if (keepDesktop) oSet.call(localStorage, 'pwa_ro_desktop', keepDesktop);
+                } catch (e) { importing = false; errEl.textContent = 'Erreur de chargement : ' + e.message; return; }
+                location.reload();
+            };
+            r.onerror = function () { errEl.textContent = 'Lecture du fichier impossible.'; };
+            r.readAsText(file);
+        }
+        function showLoader(canClose) {
+            var old = document.getElementById('pwa-ro-load'); if (old) old.remove();
+            var w = document.createElement('div'); w.id = 'pwa-ro-load';
+            w.innerHTML = '<div class="c"><h1>📱 Consultation en lecture seule</h1>'
+                + '<p>Chargez la dernière sauvegarde de l\'ordinateur. Les données restent sur ce téléphone et ne sont jamais renvoyées vers l\'ordinateur.</p>'
+                + '<p>Dans le sélecteur : <b>☰ → Drive</b> → dossier <b>sauvegarde</b> → fichier <b>sauvegarde_AAAA.MM.JJ.json</b> le plus récent.</p>'
+                + '<label>Choisir la sauvegarde<input type="file" style="display:none"></label>'
+                + (canClose ? '<p style="text-align:center;margin-top:12px"><a href="#" data-x style="color:#6366f1;font-weight:700;font-size:13px">Annuler</a></p>' : '')
+                + '<div class="err"></div></div>';
+            document.body.appendChild(w);
+            var err = w.querySelector('.err');
+            w.querySelector('input').addEventListener('change', function (e) { var f = e.target.files && e.target.files[0]; if (f) importFile(f, err); });
+            var x = w.querySelector('[data-x]'); if (x) x.addEventListener('click', function (e) { e.preventDefault(); w.remove(); });
+        }
+        function showBar(m) {
+            var b = document.createElement('div'); b.id = 'pwa-ro-bar';
+            var age = (Date.now() - new Date(m.at).getTime()) / 86400000;
+            var when = m.exact ? fmt(m.at) : fmt(m.at).split(' à ')[0];
+            b.innerHTML = '<span>🔒 Lecture seule · données du <b style="color:' + (age > 2 ? '#fda4af' : '#a7f3d0') + '">' + when + '</b></span>'
+                + '<button type="button" class="p" data-a="u">Mettre à jour</button>'
+                + '<button type="button" data-a="v">' + (desktop ? 'Vue mobile' : 'Vue PC') + '</button>';
+            document.body.appendChild(b);
+            b.addEventListener('click', function (e) {
+                var a = e.target.getAttribute && e.target.getAttribute('data-a');
+                if (a === 'u') showLoader(true);
+                if (a === 'v') { oSet.call(localStorage, 'pwa_ro_desktop', desktop ? '0' : '1'); location.reload(); }
+            });
+        }
+        function init() {
+            if (window.top !== window.self || /[?&]embed=/.test(location.search)) return; // fenêtres intégrées : rien à afficher
+            var m = meta();
+            if (!m) showLoader(false); else showBar(m);
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+    })();
+    </script>
+    <title>Espace de Travail & Gestion Locale</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body { background-color: #f8fafc; font-family: 'Inter', sans-serif; }
+        ::-webkit-scrollbar { width: 8px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="min-h-screen bg-gray-50 flex flex-col font-sans text-gray-800">
+    
+    <!-- En-tête Desktop -->
+    <header class="bg-white shadow-sm px-4 sm:px-6 py-3.5 flex justify-between items-center z-20 border-b border-gray-200 flex-shrink-0 relative">
+        <div class="flex items-center gap-3">
+            <div class="bg-indigo-600 text-white p-2.5 rounded-xl shadow-sm">
+                <i class="fa-solid fa-cube text-lg"></i>
+            </div>
+            <div>
+                <h1 class="text-base sm:text-xl font-black text-gray-800">Espace de Travail</h1>
+                <p class="text-[10px] text-gray-400 font-semibold hidden sm:block">Portail & Gestion d'Activité Locale</p>
+            </div>
+        </div>
+
+        <!-- Navigation Desktop Centrée dans l'ordre strict demandé :
+             1. Accueil, 2. Saisie Heure, 3. Récap, 4. Tâches, 5. Semainier, 6. Suivi, 7. Compta, 8. Détails, 9. Gantt -->
+        <nav class="hidden xl:flex items-center gap-0.5 absolute left-1/2 transform -translate-x-1/2" aria-label="Navigation principale">
+            <a href="index.html" title="Accueil" aria-label="Accueil" aria-current="page" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 bg-emerald-600 text-white shadow-sm"><i class="fa-solid fa-house text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Accueil</span></a>
+            <a href="timetracker.html" title="Saisie des heures" aria-label="Saisie des heures" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-stopwatch text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Saisie</span></a>
+            <a href="recap.html" title="Récap" aria-label="Récap" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-pie text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Récap</span></a>
+            <a href="comptabilite.html" title="Compta" aria-label="Compta" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calculator text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Compta</span></a>
+            <a href="projet.html" title="Fiche projet" aria-label="Fiche projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-folder-open text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Projet</span></a>
+            <a href="app.html" title="Tâches" aria-label="Tâches" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-list-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Tâches</span></a>
+            <a href="suivi.html" title="Suivi projet" aria-label="Suivi projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-clipboard-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Suivi</span></a>
+            <a href="gantt.html" title="Planning" aria-label="Planning" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-gantt text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Planning</span></a>
+            <a href="semainier.html" title="Semainier" aria-label="Semainier" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calendar-days text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Semaine</span></a>
+            <a href="donnees_mois.html" title="Données mois" aria-label="Données mois" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-coins text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Mois</span></a>
+            <a href="details.html" title="Détails" aria-label="Détails" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-table-list text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Détails</span></a>
+        </nav>
+
+        <!-- Actions Droite dans le bandeau de navigation : Disquette (Sauvegarde) & Importation ciblée -->
+        <div class="flex items-center gap-2">
+            <!-- Bouton Sauvegarde avec icône Disquette seule -->
+            <button type="button" 
+                    onclick="handleSaveButtonClick()" 
+                    oncontextmenu="event.preventDefault(); openConfigureFolderModal();"
+                    class="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 rounded-xl transition-all shadow-sm active:scale-95 cursor-pointer relative group" 
+                    title="Sauvegarder dans '../sauvegarde' (Clic droit pour changer de dossier)">
+                <i class="fa-solid fa-floppy-disk text-sm sm:text-base"></i>
+                <span id="badge-folder-linked" class="hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white"></span>
+            </button>
+            
+            <!-- Bouton Import avec icône Import seule ouvrant par défaut le dossier ../sauvegarde -->
+            <button type="button" 
+                    onclick="handleImportButtonClick()" 
+                    class="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center bg-white hover:bg-slate-100 text-gray-700 hover:text-indigo-600 border border-gray-300 rounded-xl transition-all shadow-sm active:scale-95 cursor-pointer" 
+                    title="Importer & Comparer la base depuis '../sauvegarde'">
+                <i class="fa-solid fa-file-import text-sm sm:text-base text-indigo-600"></i>
+            </button>
+            <input type="file" id="input-restore-json" accept=".json" onchange="prepareComparisonFromFileInput(event)" class="hidden">
+        </div>
+    </header>
+    <!-- Barre de Navigation Mobile Permanente -->
+    <nav class="xl:hidden bg-white border-b border-gray-200 px-3 py-1.5 flex items-center gap-0.5 overflow-x-auto whitespace-nowrap z-30 shadow-sm scrollbar-hide flex-shrink-0" aria-label="Navigation principale">
+        <a href="index.html" title="Accueil" aria-label="Accueil" aria-current="page" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 bg-emerald-600 text-white shadow-sm"><i class="fa-solid fa-house text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Accueil</span></a>
+        <a href="timetracker.html" title="Saisie des heures" aria-label="Saisie des heures" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-stopwatch text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Saisie</span></a>
+        <a href="recap.html" title="Récap" aria-label="Récap" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-pie text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Récap</span></a>
+        <a href="comptabilite.html" title="Compta" aria-label="Compta" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calculator text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Compta</span></a>
+        <a href="projet.html" title="Fiche projet" aria-label="Fiche projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-folder-open text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Projet</span></a>
+        <a href="app.html" title="Tâches" aria-label="Tâches" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-list-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Tâches</span></a>
+        <a href="suivi.html" title="Suivi projet" aria-label="Suivi projet" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-clipboard-check text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Suivi</span></a>
+        <a href="gantt.html" title="Planning" aria-label="Planning" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-chart-gantt text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Planning</span></a>
+        <a href="semainier.html" title="Semainier" aria-label="Semainier" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-calendar-days text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Semaine</span></a>
+        <a href="donnees_mois.html" title="Données mois" aria-label="Données mois" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-coins text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Mois</span></a>
+        <a href="details.html" title="Détails" aria-label="Détails" class="w-11 h-12 flex flex-col items-center justify-center gap-1 rounded-lg transition-colors shrink-0 text-gray-700 hover:bg-gray-100 hover:text-gray-900"><i class="fa-solid fa-table-list text-[15px] leading-none"></i><span class="text-[8.5px] font-semibold leading-none tracking-tight whitespace-nowrap">Détails</span></a>
+    </nav>
+
+    <main class="flex-1 flex flex-col items-center justify-center p-4 sm:p-6 max-w-6xl w-full mx-auto space-y-6 sm:space-y-8 pb-16">
+        
+        <!-- Bloc d'accueil épuré -->
+        <div class="text-center max-w-xl space-y-2">
+            <h2 class="text-2xl sm:text-3xl font-black text-gray-800 tracking-tight">Où souhaitez-vous travailler ?</h2>
+            <p class="text-gray-500 text-xs sm:text-sm font-medium">Sélectionnez un module ci-dessous pour démarrer votre session. Vos données sont sauvegardées localement.</p>
+            <button type="button" onclick="openConfigureFolderModal()" id="autobackup-status-line" class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-gray-500 hover:text-indigo-700 bg-white border border-gray-200 hover:border-indigo-300 rounded-full px-3 py-1 shadow-sm transition-colors" title="Régler la sauvegarde automatique">
+                <i class="fa-solid fa-clock-rotate-left text-indigo-500"></i><span id="autobackup-status-text">Sauvegarde automatique…</span>
+            </button>
+        </div>
+
+        <!-- Grille des applications -->
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 w-full">
+            
+            <!-- 1. Comptabilité & Prévisionnel -->
+            <a href="comptabilite.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-emerald-100 transition-all duration-300 hover:border-emerald-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-emerald-50 text-emerald-700 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-calculator"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Comptabilité & Prévisionnel</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Suivi des % d'avancement, estimation du CA par mois, temps projet estimé et bilans Année Civile vs Année Entreprise.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-emerald-700 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 2. Saisie des Heures -->
+            <a href="timetracker.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-emerald-100 transition-all duration-300 hover:border-emerald-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-stopwatch"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Saisie des Heures</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Pointage journalier en direct, chronométrage, dissociation des pauses midi et récapitulatif.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-emerald-600 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 3. Récapitulatif & Rentabilité -->
+            <a href="recap.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-orange-100 transition-all duration-300 hover:border-orange-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-orange-50 text-orange-600 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-chart-pie"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Récapitulatif & Renta</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Bilans mensuels, camembert par tâche, taux horaires nets, calcul des congés et moyennes sur 3 à 24 mois.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-orange-600 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 4. Données Mois -->
+            <a href="donnees_mois.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-amber-100 transition-all duration-300 hover:border-amber-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-amber-50 text-amber-600 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-coins"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Données Mois</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Historique mensuel depuis la création : chiffre d'affaires, rémunération et congés alimentant les indicateurs du Récap.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-amber-600 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 5. Application Tâches -->
+            <a href="app.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-indigo-100 transition-all duration-300 hover:border-indigo-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-list-check"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Liste des Tâches</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Création, sélection multiple, priorisation et organisation par projet / catégorie.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-indigo-600 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 6. Semainier -->
+            <a href="semainier.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-teal-100 transition-all duration-300 hover:border-teal-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-teal-50 text-teal-600 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-calendar-days"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Semainier</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Planning glisser-déposer, événements libres, gestion 15 min et couleurs par catégorie.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-teal-600 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 7. Suivi de Projet -->
+            <a href="suivi.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-amber-100 transition-all duration-300 hover:border-amber-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-amber-50 text-amber-600 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-clipboard-check"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Suivi Projet & Synthèse</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Gestion des sujets de synthèse en suspens, documents attendus, thèmes, intervenants et urgences.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-amber-600 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 7 bis. Fiche projet -->
+            <a href="projet.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-gray-200 transition-all duration-300 hover:border-gray-400 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-gray-100 text-gray-800 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-folder-open"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Fiche projet</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Tout sur un projet : heures faites et restantes, tâches et prérequis, suivi, planning.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-gray-800 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 8. Journal Détaillé -->
+            <a href="details.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-indigo-100 transition-all duration-300 hover:border-indigo-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-table-list"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Détail des Tâches</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Revue exhaustive ligne par ligne avec filtres et export CSV conforme.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-indigo-600 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+            <!-- 9. Planning Gantt -->
+            <a href="gantt.html" class="group bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 hover:shadow-xl hover:shadow-blue-100 transition-all duration-300 hover:border-blue-300 flex flex-col justify-between h-full">
+                <div>
+                    <div class="w-12 h-12 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center text-xl mb-4 group-hover:scale-110 transition-transform">
+                        <i class="fa-solid fa-chart-gantt"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-gray-800 mb-1.5">Planning</h3>
+                    <p class="text-xs text-gray-500 leading-relaxed">Heures prévues par projet et par semaine, capacité (congés, fériés) et deadlines.</p>
+                </div>
+                <div class="mt-4 sm:mt-5 flex items-center gap-1.5 text-xs font-bold text-blue-600 group-hover:translate-x-1 transition-transform">
+                    <span>Ouvrir</span> <i class="fa-solid fa-arrow-right text-[10px]"></i>
+                </div>
+            </a>
+
+        </div>
+
+    </main>
+    <!-- Modale de Configuration du Dossier de Sauvegarde '../sauvegarde' -->
+    <div id="folder-config-modal" class="fixed inset-0 bg-gray-900 bg-opacity-60 hidden items-center justify-center z-50 p-4 backdrop-blur-sm">
+        <div class="bg-white rounded-2xl sm:rounded-3xl shadow-2xl max-w-md w-full overflow-hidden flex flex-col border border-gray-200">
+            <div class="px-5 sm:px-6 py-4 bg-gradient-to-r from-slate-900 to-indigo-950 text-white flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center text-lg text-indigo-300">
+                        <i class="fa-solid fa-folder-tree"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm sm:text-base font-black tracking-tight">Dossier de Sauvegarde par Défaut</h3>
+                        <p class="text-[11px] text-slate-300">Emplacement à la racine - 1 (../sauvegarde)</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeConfigureFolderModal()" class="text-slate-400 hover:text-white p-1">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+
+            <div class="p-5 sm:p-6 space-y-4 text-xs">
+                <div class="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-xl text-indigo-950 space-y-1.5 leading-relaxed">
+                    <p class="font-bold flex items-center gap-1.5">
+                        <i class="fa-solid fa-circle-info text-indigo-600"></i>
+                        <span>Configuration du dossier cible :</span>
+                    </p>
+                    <p class="text-[11px] text-slate-600">
+                        Pour enregistrer et importer automatiquement vos sauvegardes depuis le dossier <strong>« sauvegarde »</strong> situé au niveau parent (<code>../sauvegarde</code>), sélectionnez-le ci-dessous. Le navigateur le mémorisera pour tous vos futurs clics 💾.
+                    </p>
+                </div>
+
+                <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                    <span class="text-gray-400 text-[10px] uppercase font-bold block">Dossier actuellement lié :</span>
+                    <p id="current-linked-folder-label" class="font-mono font-bold text-slate-800 text-xs truncate">
+                        Aucun dossier lié (Sélection requise)
+                    </p>
+                </div>
+
+                <!-- Sauvegarde automatique quotidienne -->
+                <div class="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <label class="flex items-center gap-2 font-bold text-emerald-950 cursor-pointer">
+                            <input type="checkbox" id="autobackup-enabled" onchange="saveAutoBackupSettingsFromUI()" class="w-4 h-4 accent-emerald-600 cursor-pointer">
+                            <span>Sauvegarde automatique tous les jours à</span>
+                        </label>
+                        <input type="time" id="autobackup-time" onchange="saveAutoBackupSettingsFromUI()" class="bg-white border border-emerald-300 rounded-lg px-2 py-1 text-xs font-bold text-emerald-950 outline-none">
+                    </div>
+                    <p class="text-[10px] text-emerald-900 leading-relaxed">Faite dès qu'une page de l'espace est ouverte à partir de cette heure (ou à la prochaine ouverture si l'ordinateur était éteint), une fois par jour, dans le dossier lié ci-dessous. Sans dossier lié, le fichier est téléchargé.</p>
+                    <label class="flex items-start gap-2 text-[11px] text-indigo-950 bg-indigo-50 border border-indigo-200 rounded-lg px-2 py-1.5 cursor-pointer">
+                        <input type="checkbox" id="autobackup-silent" onchange="saveAutoBackupSettingsFromUI()" class="w-4 h-4 mt-0.5 accent-indigo-600 cursor-pointer shrink-0">
+                        <span><b>Sauvegarder sans demander</b> : si Chrome n'a pas l'autorisation d'écrire dans le dossier « sauvegarde », le fichier est téléchargé automatiquement dans <b>Téléchargements</b>, sans fenêtre ni clic.</span>
+                    </label>
+                    <div class="flex items-center justify-between gap-2">
+                        <span id="autobackup-last-label" class="text-[10px] font-semibold text-gray-600"></span>
+                        <button type="button" onclick="runAutoBackupNowFromUI()" class="px-2.5 py-1 bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-800 font-bold rounded-lg text-[11px]"><i class="fa-solid fa-play mr-1"></i>Tester maintenant</button>
+                    </div>
+                </div>
+
+                <div class="space-y-2 pt-1">
+                    <button type="button" onclick="selectAndStoreDefaultBackupDirectory()" class="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs shadow-md transition-all flex items-center justify-center gap-2 active:scale-95">
+                        <i class="fa-solid fa-folder-open"></i>
+                        <span>Sélectionner le dossier « sauvegarde » (../sauvegarde)</span>
+                    </button>
+                    <button type="button" id="btn-forget-folder" onclick="forgetDefaultBackupDirectory()" class="w-full py-2 px-4 bg-white border border-gray-300 hover:bg-gray-100 text-rose-600 font-semibold rounded-xl text-xs transition-colors hidden">
+                        Délier ce dossier (Demander à chaque fois)
+                    </button>
+                </div>
+            </div>
+
+            <div class="px-5 sm:px-6 py-3 bg-slate-50 border-t border-gray-200 flex justify-end">
+                <button type="button" onclick="closeConfigureFolderModal()" class="px-4 py-1.5 bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 font-bold rounded-xl text-xs transition-colors">
+                    Fermer
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modale de Comparaison Détaillée Ligne par Ligne avant Importation -->
+    <div id="compare-modal" class="fixed inset-0 bg-gray-900 bg-opacity-60 hidden items-center justify-center z-50 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto">
+        <div class="bg-white rounded-2xl sm:rounded-3xl shadow-2xl max-w-4xl w-full my-auto overflow-hidden flex flex-col border border-gray-200">
+            
+            <!-- En-tête Modale -->
+            <div class="px-5 sm:px-6 py-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center text-lg text-indigo-300">
+                        <i class="fa-solid fa-code-compare"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm sm:text-base font-black tracking-tight">Comparatif Détaillé Ligne par Ligne</h3>
+                        <p class="text-[11px] text-slate-300" id="compare-filename-label">Fichier : sauvegarde.json</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeCompareModal()" class="text-slate-400 hover:text-white p-1">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+
+            <!-- Corps de la Modale -->
+            <div class="p-5 sm:p-6 space-y-4 max-h-[72vh] overflow-y-auto text-xs">
+                
+                <!-- Bannière d'Avertissement / Diagnostic Intelligent -->
+                <div id="compare-diagnosis-banner" class="p-3.5 rounded-xl border flex items-start gap-3">
+                    <i id="compare-diagnosis-icon" class="fa-solid fa-circle-info text-base mt-0.5"></i>
+                    <div class="space-y-0.5">
+                        <p class="font-bold text-xs sm:text-sm" id="compare-diagnosis-title">Analyse du fichier</p>
+                        <p class="text-[11px] leading-relaxed" id="compare-diagnosis-desc"></p>
+                    </div>
+                </div>
+
+                <!-- Synthèse rapide des écarts de contenu -->
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                    <div class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
+                        <span class="text-[10px] uppercase font-bold text-slate-500 block">Saisies Identiques</span>
+                        <p class="text-base sm:text-lg font-black text-slate-700 font-mono mt-0.5" id="diff-stat-identical">0</p>
+                    </div>
+                    <div class="p-2.5 bg-amber-50 border border-amber-200 rounded-xl">
+                        <span class="text-[10px] uppercase font-bold text-amber-800 block">Valeurs Modifiées</span>
+                        <p class="text-base sm:text-lg font-black text-amber-600 font-mono mt-0.5" id="diff-stat-modified">0</p>
+                    </div>
+                    <div class="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl">
+                        <span class="text-[10px] uppercase font-bold text-emerald-800 block">Nouvelles Saisies</span>
+                        <p class="text-base sm:text-lg font-black text-emerald-600 font-mono mt-0.5" id="diff-stat-added">0</p>
+                    </div>
+                    <div class="p-2.5 bg-rose-50 border border-rose-200 rounded-xl">
+                        <span class="text-[10px] uppercase font-bold text-rose-800 block">Manquantes au Fichier</span>
+                        <p class="text-base sm:text-lg font-black text-rose-600 font-mono mt-0.5" id="diff-stat-removed">0</p>
+                    </div>
+                </div>
+
+                <!-- Tableau Comparatif Ligne par Ligne -->
+                <div class="border border-gray-200 rounded-xl overflow-hidden shadow-sm">
+                    <table class="w-full text-xs text-left">
+                        <thead class="bg-slate-100 text-[10px] uppercase font-bold text-slate-600 border-b border-gray-200">
+                            <tr>
+                                <th class="p-3">Type de Données</th>
+                                <th class="p-3 text-center bg-slate-50 border-x border-gray-200">Base Actuelle (PC)</th>
+                                <th class="p-3 text-center bg-indigo-50/50">Fichier Importé</th>
+                                <th class="p-3 text-center">Diagnostic Détaillé des Lignes</th>
+                            </tr>
+                        </thead>
+                        <tbody id="compare-table-body" class="divide-y divide-gray-200 font-medium">
+                            <!-- Rempli dynamiquement en JS -->
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Aperçu visuel des dates des pointages d'heures et congés -->
+                <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                    <p class="font-bold text-slate-700 flex items-center gap-1.5">
+                        <i class="fa-solid fa-calendar-check text-indigo-600"></i>
+                        <span>Période couverte par les heures :</span>
+                    </p>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono pt-1">
+                        <div class="p-2 bg-white rounded-lg border border-gray-200">
+                            <span class="text-gray-400 block text-[9px] uppercase font-bold font-sans">Base actuelle :</span>
+                            <span id="compare-dates-current" class="text-slate-800 font-bold">-</span>
+                        </div>
+                        <div class="p-2 bg-indigo-50/60 rounded-lg border border-indigo-200">
+                            <span class="text-indigo-600 block text-[9px] uppercase font-bold font-sans">Fichier sélectionné :</span>
+                            <span id="compare-dates-imported" class="text-indigo-950 font-bold">-</span>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Pied de la Modale : Actions -->
+            <div class="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-gray-200 flex flex-col sm:flex-row justify-between items-center gap-2.5">
+                <span class="text-[11px] text-gray-500 font-medium text-center sm:text-left">
+                    <i class="fa-solid fa-triangle-exclamation text-amber-500 mr-1"></i>
+                    Confirmer remplacera les données de votre navigateur par le fichier sélectionné.
+                </span>
+                <div class="flex gap-2 w-full sm:w-auto">
+                    <button type="button" onclick="closeCompareModal()" class="flex-1 sm:flex-initial px-4 py-2 bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 font-bold rounded-xl text-xs transition-colors">
+                        Annuler
+                    </button>
+                    <button type="button" onclick="applyImportedData()" class="flex-1 sm:flex-initial px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs shadow-md transition-colors flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-check-double"></i>
+                        <span>Confirmer & Remplacer la base</span>
+                    </button>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <!-- Notification Toast -->
+    <div id="toast" class="fixed bottom-6 right-6 bg-gray-900 text-white px-5 py-3 rounded-xl shadow-xl z-50 text-xs font-semibold flex items-center gap-2 transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none">
+        <i id="toast-icon" class="fa-solid fa-circle-check text-emerald-400"></i>
+        <span id="toast-message">Action effectuée</span>
+    </div>
+    <script>
+        let pendingImportDataScope = null;
+        let cachedDirectoryHandle = null;
+
+        // Gestion IndexedDB pour mémoriser de manière persistante le handle du dossier '../sauvegarde'
+        const IDB_BACKUP_DB = 'EspaceTravailBackupDB';
+        const IDB_STORE_NAME = 'handles';
+        const IDB_HANDLE_KEY = 'defaultSauvegardeDirHandle';
+
+        function openBackupIDB() {
+            return new Promise((resolve, reject) => {
+                const req = indexedDB.open(IDB_BACKUP_DB, 1);
+                req.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+                        db.createObjectStore(IDB_STORE_NAME);
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+        }
+
+        async function getSavedDirectoryHandle() {
+            if (cachedDirectoryHandle) return cachedDirectoryHandle;
+            try {
+                const db = await openBackupIDB();
+                return new Promise((resolve) => {
+                    const tx = db.transaction(IDB_STORE_NAME, 'readonly');
+                    const store = tx.objectStore(IDB_STORE_NAME);
+                    const req = store.get(IDB_HANDLE_KEY);
+                    req.onsuccess = () => {
+                        cachedDirectoryHandle = req.result || null;
+                        updateFolderIndicatorBadge();
+                        resolve(cachedDirectoryHandle);
+                    };
+                    req.onerror = () => resolve(null);
+                });
+            } catch (e) {
+                return null;
+            }
+        }
+
+        async function storeDirectoryHandle(handle) {
+            try {
+                const db = await openBackupIDB();
+                return new Promise((resolve) => {
+                    const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+                    const store = tx.objectStore(IDB_STORE_NAME);
+                    store.put(handle, IDB_HANDLE_KEY);
+                    tx.oncomplete = () => {
+                        cachedDirectoryHandle = handle;
+                        updateFolderIndicatorBadge();
+                        resolve(true);
+                    };
+                    tx.onerror = () => resolve(false);
+                });
+            } catch (e) {
+                return false;
+            }
+        }
+
+        async function removeSavedDirectoryHandle() {
+            try {
+                const db = await openBackupIDB();
+                return new Promise((resolve) => {
+                    const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+                    const store = tx.objectStore(IDB_STORE_NAME);
+                    store.delete(IDB_HANDLE_KEY);
+                    tx.oncomplete = () => {
+                        cachedDirectoryHandle = null;
+                        updateFolderIndicatorBadge();
+                        resolve(true);
+                    };
+                    tx.onerror = () => resolve(false);
+                });
+            } catch (e) {
+                return false;
+            }
+        }
+
+        async function updateFolderIndicatorBadge() {
+            const handle = await getSavedDirectoryHandle();
+            const badge = document.getElementById('badge-folder-linked');
+            if (badge) {
+                if (handle) badge.classList.remove('hidden');
+                else badge.classList.add('hidden');
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            updateFolderIndicatorBadge();
+        });
+
+        /**
+         * Clic sur le bouton de sauvegarde (disquette)
+         */
+        async function handleSaveButtonClick() {
+            const handle = await getSavedDirectoryHandle();
+            if (handle) {
+                executeSaveWithHandle(handle);
+            } else {
+                openConfigureFolderModal();
+            }
+        }
+
+        function openConfigureFolderModal() {
+            if (typeof refreshAutoBackupUI === 'function') refreshAutoBackupUI();
+            getSavedDirectoryHandle().then(handle => {
+                const label = document.getElementById('current-linked-folder-label');
+                const forgetBtn = document.getElementById('btn-forget-folder');
+                if (handle) {
+                    label.textContent = `📁 ${handle.name} (Lié et prêt)`;
+                    label.className = "font-mono font-bold text-emerald-700 text-xs truncate";
+                    forgetBtn.classList.remove('hidden');
+                } else {
+                    label.textContent = "Aucun dossier lié (Cibler ../sauvegarde)";
+                    label.className = "font-mono font-bold text-slate-600 text-xs truncate";
+                    forgetBtn.classList.add('hidden');
+                }
+            });
+
+            const modal = document.getElementById('folder-config-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeConfigureFolderModal() {
+            const modal = document.getElementById('folder-config-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        async function selectAndStoreDefaultBackupDirectory() {
+            if (!window.showDirectoryPicker) {
+                showToast("Votre navigateur ne supporte pas le choix direct de dossier.", "error");
+                closeConfigureFolderModal();
+                exportFullLocalStorageJSON();
+                return;
+            }
+
+            try {
+                const dirHandle = await window.showDirectoryPicker({
+                    id: 'defaultSauvegardeDir',
+                    mode: 'readwrite'
+                });
+
+                await storeDirectoryHandle(dirHandle);
+                closeConfigureFolderModal();
+                showToast(`Dossier « ${dirHandle.name} » configuré par défaut !`, "success");
+                executeSaveWithHandle(dirHandle);
+            } catch (err) {
+                if (err.name === 'AbortError') return;
+                showToast("Erreur lors de la sélection du dossier : " + err.message, "error");
+            }
+        }
+
+        async function forgetDefaultBackupDirectory() {
+            await removeSavedDirectoryHandle();
+            closeConfigureFolderModal();
+            showToast("Emplacement réinitialisé.", "info");
+        }
+
+        /**
+         * Exécute l'enregistrement du dump JSON dans le dossier désigné
+         */
+        async function executeSaveWithHandle(dirHandle) {
+            try {
+                const jsonText = prepareJsonDump();
+                const suggestedFileName = getFormattedBackupFileName();
+
+                let perm = await dirHandle.queryPermission({ mode: 'readwrite' });
+                if (perm !== 'granted') {
+                    perm = await dirHandle.requestPermission({ mode: 'readwrite' });
+                }
+
+                if (perm === 'granted') {
+                    const fileHandle = await dirHandle.getFileHandle(suggestedFileName, { create: true });
+                    const writableStream = await fileHandle.createWritable();
+                    await writableStream.write(jsonText);
+                    await writableStream.close();
+
+                    showToast(`Sauvegarde enregistrée dans ../${dirHandle.name}/${suggestedFileName}`, "success");
+                    await exportExcelAlongside(dirHandle);
+                    return;
+                }
+
+                if (window.showSaveFilePicker) {
+                    const fileHandle = await window.showSaveFilePicker({
+                        suggestedName: suggestedFileName,
+                        startIn: dirHandle,
+                        types: [{
+                            description: 'Fichier de Sauvegarde JSON',
+                            accept: { 'application/json': ['.json'] }
+                        }]
+                    });
+                    const writableStream = await fileHandle.createWritable();
+                    await writableStream.write(jsonText);
+                    await writableStream.close();
+
+                    showToast(`Sauvegarde enregistrée : ${fileHandle.name}`, "success");
+                    await exportExcelAlongside(dirHandle);
+                    return;
+                }
+
+                downloadJsonFallback(jsonText, suggestedFileName);
+                await exportExcelAlongside(null);
+            } catch (err) {
+                if (err.name === 'AbortError') return;
+                console.warn("Échec écriture directe, bascule sur enregistrement :", err);
+                exportFullLocalStorageJSON();
+            }
+        }
+
+        function getFormattedBackupFileName() {
+            const now = new Date();
+            const y = now.getFullYear();
+            const m = String(now.getMonth() + 1).padStart(2, '0');
+            const d = String(now.getDate()).padStart(2, '0');
+            return `sauvegarde_${y}.${m}.${d}.json`;
+        }
+
+        /**
+         * Dump complet du localStorage couvrant 100% des variables de l'ensemble des modules HTML
+         */
+        function prepareJsonDump() {
+            const dump = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                const val = localStorage.getItem(key);
+                try {
+                    dump[key] = JSON.parse(val);
+                } catch (e) {
+                    dump[key] = val;
+                }
+            }
+            delete dump.__export_at; dump.__export_at = new Date().toISOString();
+            return JSON.stringify(dump, null, 2);
+        }
+
+        function downloadJsonFallback(jsonText, suggestedFileName) {
+            const blob = new Blob([jsonText], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = suggestedFileName;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast(`Sauvegarde téléchargée : ${suggestedFileName}`, "success");
+        }
+
+        async function exportFullLocalStorageJSON() {
+            const jsonText = prepareJsonDump();
+            const suggestedFileName = getFormattedBackupFileName();
+
+            const savedHandle = await getSavedDirectoryHandle();
+            if (window.showSaveFilePicker) {
+                try {
+                    const pickerOptions = {
+                        suggestedName: suggestedFileName,
+                        types: [{
+                            description: 'Fichier de Sauvegarde JSON',
+                            accept: { 'application/json': ['.json'] }
+                        }]
+                    };
+                    if (savedHandle) {
+                        pickerOptions.startIn = savedHandle;
+                    }
+                    const fileHandle = await window.showSaveFilePicker(pickerOptions);
+                    const writableStream = await fileHandle.createWritable();
+                    await writableStream.write(jsonText);
+                    await writableStream.close();
+
+                    showToast(`Sauvegarde enregistrée : ${fileHandle.name}`, "success");
+                    await exportExcelAlongside(savedHandle);
+                    return;
+                } catch (pickerErr) {
+                    if (pickerErr.name === 'AbortError') return;
+                }
+            }
+
+            downloadJsonFallback(jsonText, suggestedFileName);
+            await exportExcelAlongside(null);
+        }
+
+        // Fichier Excel joint à la sauvegarde (dossier « sauvegarde » si autorisé, sinon téléchargement)
+        async function exportExcelAlongside(dirHandle) {
+            try {
+                if (!window.PWAExcelExport) return;
+                const how = await window.PWAExcelExport.save(dirHandle);
+                setTimeout(() => showToast(`Export Excel ${how === 'dossier' ? 'enregistré' : 'téléchargé'} : ${window.PWAExcelExport.fileName()}`, "success"), 1800);
+            } catch (e) { console.warn('Export Excel :', e); }
+        }
+
+        /**
+         * Clic sur le bouton d'importation : ouvre par défaut le dossier ../sauvegarde
+         */
+        async function handleImportButtonClick() {
+            const dirHandle = await getSavedDirectoryHandle();
+
+            if (window.showOpenFilePicker) {
+                try {
+                    const pickerOptions = {
+                        multiple: false,
+                        types: [{
+                            description: 'Fichier de Sauvegarde JSON',
+                            accept: { 'application/json': ['.json'] }
+                        }]
+                    };
+                    if (dirHandle) {
+                        pickerOptions.startIn = dirHandle;
+                    }
+
+                    const [fileHandle] = await window.showOpenFilePicker(pickerOptions);
+                    const file = await fileHandle.getFile();
+                    readAndProcessImportFile(file);
+                    return;
+                } catch (err) {
+                    if (err.name === 'AbortError') return;
+                    console.warn("Fallback vers sélecteur classique :", err);
+                }
+            }
+
+            // Fallback classique
+            document.getElementById('input-restore-json').click();
+        }
+
+        function prepareComparisonFromFileInput(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            readAndProcessImportFile(file);
+            event.target.value = '';
+        }
+
+        function readAndProcessImportFile(file) {
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    const parsed = JSON.parse(e.target.result);
+                    
+                    let dataScope = parsed;
+                    if (parsed.workspaces && parsed.workspaces.mon_espace_perso) {
+                        dataScope = parsed.workspaces.mon_espace_perso;
+                    } else if (parsed.mon_espace_perso) {
+                        dataScope = parsed.mon_espace_perso;
+                    } else if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
+                        dataScope = parsed.data;
+                    }
+
+                    if (dataScope && typeof dataScope === 'object') { delete dataScope.__export_at; delete dataScope.pwa_ro_meta; delete dataScope.pwa_ro_desktop; }
+                    const keys = Object.keys(dataScope);
+                    if (keys.length === 0) {
+                        showToast("Le fichier sélectionné ne contient aucune donnée.", "error");
+                        return;
+                    }
+
+                    pendingImportDataScope = dataScope;
+                    buildDeepComparisonReport(file.name, dataScope);
+
+                } catch (err) {
+                    showToast("Fichier JSON invalide : " + err.message, "error");
+                }
+            };
+            reader.readAsText(file);
+        }
+        /**
+         * Algorithme exhaustif de comparaison profonde pour collections (tableaux)
+         */
+        function computeDeepCollectionDiff(currentArray, importedArray, keyFields = [], idField = 'id') {
+            const currArr = Array.isArray(currentArray) ? currentArray : [];
+            const impArr = Array.isArray(importedArray) ? importedArray : [];
+
+            const currentMap = new Map();
+            currArr.forEach((item, index) => {
+                const key = (item && item[idField] != null && item[idField] !== '') 
+                    ? String(item[idField]) 
+                    : `idx_${index}_${keyFields.map(f => item ? (typeof item[f] === 'object' ? JSON.stringify(item[f]) : item[f]) : '').join('_')}`;
+                currentMap.set(key, item);
+            });
+
+            const importedMap = new Map();
+            impArr.forEach((item, index) => {
+                const key = (item && item[idField] != null && item[idField] !== '') 
+                    ? String(item[idField]) 
+                    : `idx_${index}_${keyFields.map(f => item ? (typeof item[f] === 'object' ? JSON.stringify(item[f]) : item[f]) : '').join('_')}`;
+                importedMap.set(key, item);
+            });
+
+            let identical = 0;
+            let modified = 0;
+            let added = 0;
+            let removed = 0;
+
+            importedMap.forEach((impItem, key) => {
+                if (!currentMap.has(key)) {
+                    added++;
+                } else {
+                    const curItem = currentMap.get(key);
+                    const isDiff = checkItemsDiffer(curItem, impItem, keyFields);
+                    if (isDiff) {
+                        modified++;
+                    } else {
+                        identical++;
+                    }
+                }
+            });
+
+            currentMap.forEach((curItem, key) => {
+                if (!importedMap.has(key)) {
+                    removed++;
+                }
+            });
+
+            return {
+                currentCount: currArr.length,
+                importedCount: impArr.length,
+                identical,
+                modified,
+                added,
+                removed
+            };
+        }
+
+        /**
+         * Algorithme exhaustif de comparaison pour dictionnaires / objets clé-valeur
+         */
+        function computeDeepDictDiff(currentObj, importedObj) {
+            const curr = (currentObj && typeof currentObj === 'object' && !Array.isArray(currentObj)) ? currentObj : {};
+            const imp = (importedObj && typeof importedObj === 'object' && !Array.isArray(importedObj)) ? importedObj : {};
+
+            const currKeys = Object.keys(curr);
+            const impKeys = Object.keys(imp);
+            const allKeys = Array.from(new Set([...currKeys, ...impKeys]));
+
+            let identical = 0;
+            let modified = 0;
+            let added = 0;
+            let removed = 0;
+
+            allKeys.forEach(k => {
+                const inCurr = k in curr;
+                const inImp = k in imp;
+
+                if (inCurr && inImp) {
+                    const valA = curr[k];
+                    const valB = imp[k];
+                    const differ = (typeof valA === 'object' || typeof valB === 'object')
+                        ? JSON.stringify(valA) !== JSON.stringify(valB)
+                        : String(valA ?? '') !== String(valB ?? '');
+
+                    if (differ) modified++;
+                    else identical++;
+                } else if (!inCurr && inImp) {
+                    added++;
+                } else if (inCurr && !inImp) {
+                    removed++;
+                }
+            });
+
+            return {
+                currentCount: currKeys.length,
+                importedCount: impKeys.length,
+                identical,
+                modified,
+                added,
+                removed
+            };
+        }
+
+        function checkItemsDiffer(itemA, itemB, fields) {
+            if (!itemA || !itemB) return true;
+            if (fields && fields.length > 0) {
+                return fields.some(field => {
+                    const valA = itemA[field];
+                    const valB = itemB[field];
+                    if (typeof valA === 'object' || typeof valB === 'object') {
+                        return JSON.stringify(valA) !== JSON.stringify(valB);
+                    }
+                    return String(valA ?? '') !== String(valB ?? '');
+                });
+            }
+            return JSON.stringify(itemA) !== JSON.stringify(itemB);
+        }
+
+        /**
+         * Construit le rapport comparatif détaillé couvrant 100% DES VARIABLES ET DES MODULES
+         */
+        function buildDeepComparisonReport(fileName, importedScope) {
+            document.getElementById('compare-filename-label').textContent = `Fichier sélectionné : ${fileName}`;
+
+            const getLocal = (key) => {
+                const raw = localStorage.getItem(key);
+                try { return JSON.parse(raw); } catch (e) { return raw; }
+            };
+
+            const getImported = (key) => {
+                let val = importedScope[key];
+                if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
+                    const objKeys = Object.keys(val);
+                    if (objKeys.length > 0 && objKeys.every(idx => !isNaN(parseInt(idx)))) {
+                        val = Object.values(val);
+                    }
+                }
+                return val;
+            };
+
+            // 1. Pointages des heures
+            const curLogs = getLocal('pwa_time_logs') || [];
+            const impLogs = getImported('pwa_time_logs') || [];
+            const logsDiff = computeDeepCollectionDiff(curLogs, impLogs, [
+                'date', 'start', 'end', 'project', 'mainType', 'taskGroup', 'taskDetail', 'comments', 'ts', 'durationSeconds', 'weekNumber'
+            ]);
+
+            const curDates = Array.from(new Set(curLogs.map(l => l.date).filter(Boolean))).sort();
+            const impDates = Array.from(new Set(impLogs.map(l => l.date).filter(Boolean))).sort();
+
+            // 2. Tâches (app.html) & Planification Semainier (semainier.html)
+            // PRIS EN COMPTE : day, startTime, duration, etc. (position de la tâche dans le semainier)
+            const curTasks = getLocal('pwa_task_manager_data') || [];
+            const impTasks = getImported('pwa_task_manager_data') || [];
+            const tasksDiff = computeDeepCollectionDiff(curTasks, impTasks, [
+                'text', 'completed', 'mainCategory', 'project', 'subCategories', 'week', 'deadlineWeek', 'duration', 'comment', 'day', 'startTime', 'urgency'
+            ]);
+
+            // 3. Événements Libres & Deadlines du Semainier (semainier.html)
+            const curCal = getLocal('pwa_calendar_standalone_data') || [];
+            const impCal = getImported('pwa_calendar_standalone_data') || [];
+            const calDiff = computeDeepCollectionDiff(curCal, impCal, [
+                'title', 'day', 'startTime', 'duration', 'urgency', 'isRecurring', 'project', 'nature', 'exceptions', 'isMergedGroup', 'mergedTasks'
+            ]);
+
+            // 4. Nuancier des Couleurs Projets & Catégories (semainier.html / app.html)
+            const curColors = getLocal('pwa_category_colors') || {};
+            const impColors = getImported('pwa_category_colors') || {};
+            const colorsDiff = computeDeepDictDiff(curColors, impColors);
+
+            // 5. Congés & Données Financières Mensuelles (recap.html / comptabilite.html)
+            // PRIS EN COMPTE : CA, Rém, Congés totaux du mois ET détail journalier dailyConges
+            const curMonthFin = getLocal('pwa_month_financials') || {};
+            const impMonthFin = getImported('pwa_month_financials') || {};
+            const curMonthsEntries = [];
+            const impMonthsEntries = [];
+            const allMonthKeys = Array.from(new Set([...Object.keys(curMonthFin || {}), ...Object.keys(impMonthFin || {})]));
+            allMonthKeys.forEach(m => {
+                if (curMonthFin && curMonthFin[m]) {
+                    curMonthsEntries.push({ id: m, ...curMonthFin[m], dailyCongesStr: JSON.stringify(curMonthFin[m].dailyConges || {}) });
+                }
+                if (impMonthFin && impMonthFin[m]) {
+                    impMonthsEntries.push({ id: m, ...impMonthFin[m], dailyCongesStr: JSON.stringify(impMonthFin[m].dailyConges || {}) });
+                }
+            });
+            const monthsFinDiff = computeDeepCollectionDiff(curMonthsEntries, impMonthsEntries, ['ca', 'rem', 'remSet', 'conges', 'dailyCongesStr']);
+
+            // 6. Avancement des Projets (% par mois dans comptabilite.html)
+            const curProg = getLocal('pwa_compta_progress_data') || {};
+            const impProg = getImported('pwa_compta_progress_data') || {};
+            const curProgEntries = [];
+            const impProgEntries = [];
+            Object.keys(curProg || {}).forEach(m => {
+                Object.keys(curProg[m] || {}).forEach(p => {
+                    curProgEntries.push({ id: `${m}_${p}`, month: m, project: p, pct: curProg[m][p] });
+                });
+            });
+            Object.keys(impProg || {}).forEach(m => {
+                Object.keys(impProg[m] || {}).forEach(p => {
+                    impProgEntries.push({ id: `${m}_${p}`, month: m, project: p, pct: impProg[m][p] });
+                });
+            });
+            const progressDiff = computeDeepCollectionDiff(curProgEntries, impProgEntries, ['pct']);
+
+            // 7. Facturation Réelle par Projet (comptabilite.html)
+            const curBilled = getLocal('pwa_compta_billed_projects') || {};
+            const impBilled = getImported('pwa_compta_billed_projects') || {};
+            const curBilledEntries = [];
+            const impBilledEntries = [];
+            Object.keys(curBilled || {}).forEach(m => {
+                Object.keys(curBilled[m] || {}).forEach(p => {
+                    curBilledEntries.push({ id: `${m}_${p}`, month: m, project: p, amount: curBilled[m][p] });
+                });
+            });
+            Object.keys(impBilled || {}).forEach(m => {
+                Object.keys(impBilled[m] || {}).forEach(p => {
+                    impBilledEntries.push({ id: `${m}_${p}`, month: m, project: p, amount: impBilled[m][p] });
+                });
+            });
+            const billedDiff = computeDeepCollectionDiff(curBilledEntries, impBilledEntries, ['amount']);
+
+            // 8. Dépenses Détaillées & Amortissements (comptabilite.html)
+            const curExpenses = getLocal('pwa_compta_expenses_detailed') || [];
+            const impExpenses = getImported('pwa_compta_expenses_detailed') || [];
+            const expensesDiff = computeDeepCollectionDiff(curExpenses, impExpenses, [
+                'date', 'category', 'title', 'type', 'monthsCount', 'amountHT', 'amortYears', 'scope', 'customYears', 'isRecurrent', 'isLoyer', 'isPersoPro', 'persoStartMonth', 'expKind', 'endDate', 'schemaV', 'priceMode', 'tvaRate', 'priceChanges', 'trackReal', 'realEntries'
+            ]);
+
+            // 9. Paramètres & CA Vendu par Projet (projectFinancials dans recap.html & comptabilite.html)
+            const curProjFin = getLocal('pwa_project_financials') || {};
+            const impProjFin = getImported('pwa_project_financials') || {};
+            const curProjFinEntries = Object.keys(curProjFin || {}).map(p => ({ id: p, ...curProjFin[p], manualTasksStr: JSON.stringify(curProjFin[p].manualTasks || []) }));
+            const impProjFinEntries = Object.keys(impProjFin || {}).map(p => ({ id: p, ...impProjFin[p], manualTasksStr: JSON.stringify(impProjFin[p].manualTasks || []) }));
+            const projFinDiff = computeDeepCollectionDiff(curProjFinEntries, impProjFinEntries, [
+                'caVendu', 'tempsPrevuHours', 'manualHours', 'useManualHours', 'status', 'manualTasksStr'
+            ]);
+
+            // 10. Budget & Paramètres Fiscaux (budgetSettings dans comptabilite.html)
+            const curBudget = getLocal('pwa_compta_budget_data') || {};
+            const impBudget = getImported('pwa_compta_budget_data') || {};
+            const budgetDiff = computeDeepDictDiff(curBudget, impBudget);
+
+            // 11. Liste des Projets (pwa_projects_data)
+            const curProjects = getLocal('pwa_projects_data') || [];
+            const impProjects = getImported('pwa_projects_data') || [];
+            const curProjArr = Array.isArray(curProjects) ? curProjects : Object.keys(curProjects || {});
+            const impProjArr = Array.isArray(impProjects) ? impProjects : Object.keys(impProjects || {});
+            const projectsDiff = computeDeepCollectionDiff(
+                curProjArr.map(p => ({ id: p, name: p })),
+                impProjArr.map(p => ({ id: p, name: p })),
+                ['name']
+            );
+
+            // 12. Suivi de Projet & Synthèse (suivi.html)
+            const curFollowup = getLocal('pwa_project_followup_data') || [];
+            const impFollowup = getImported('pwa_project_followup_data') || [];
+            const followupDiff = computeDeepCollectionDiff(curFollowup, impFollowup, [
+                'title', 'notes', 'type', 'project', 'theme', 'urgency', 'status', 'intervenants'
+            ]);
+
+            // 13. Planning Gantt (gantt.html)
+            const curGanttBlocks = getLocal('pwa_gantt_blocks') || [];
+            const impGanttBlocks = getImported('pwa_gantt_blocks') || [];
+            const ganttDiff = computeDeepCollectionDiff(curGanttBlocks, impGanttBlocks, ['p', 'sc', 'start', 'dur']);
+
+            // 14. Configuration Additionnelle (Catégories dépenses, Thèmes & Intervenants suivi, Tâches custom)
+            const curCats = getLocal('pwa_compta_expenses_categories') || [];
+            const impCats = getImported('pwa_compta_expenses_categories') || [];
+            const curThemes = getLocal('pwa_followup_themes') || [];
+            const impThemes = getImported('pwa_followup_themes') || [];
+            const curInter = getLocal('pwa_followup_intervenants') || [];
+            const impInter = getImported('pwa_followup_intervenants') || [];
+            const curCustomTasks = getLocal('pwa_timetracker_custom_tasks') || {};
+            const impCustomTasks = getImported('pwa_timetracker_custom_tasks') || {};
+
+            const configDiff = computeDeepCollectionDiff(
+                [
+                    { id: 'exp_cats', data: JSON.stringify(curCats) },
+                    { id: 'followup_themes', data: JSON.stringify(curThemes) },
+                    { id: 'followup_inter', data: JSON.stringify(curInter) },
+                    { id: 'custom_tasks', data: JSON.stringify(curCustomTasks) },
+                    { id: 'plan_charge', data: JSON.stringify(getLocal('pwa_plan_charge') || {}) },
+                    { id: 'invoice_status', data: JSON.stringify(getLocal('pwa_compta_invoice_status') || {}) }
+                ],
+                [
+                    { id: 'exp_cats', data: JSON.stringify(impCats) },
+                    { id: 'followup_themes', data: JSON.stringify(impThemes) },
+                    { id: 'followup_inter', data: JSON.stringify(impInter) },
+                    { id: 'custom_tasks', data: JSON.stringify(impCustomTasks) },
+                    { id: 'plan_charge', data: JSON.stringify(getImported('pwa_plan_charge') || {}) },
+                    { id: 'invoice_status', data: JSON.stringify(getImported('pwa_compta_invoice_status') || {}) }
+                ],
+                ['data']
+            );
+
+            // Cumul global exhaustif des écarts
+            const allDiffs = [
+                logsDiff, tasksDiff, calDiff, colorsDiff, monthsFinDiff,
+                progressDiff, billedDiff, expensesDiff, projFinDiff, budgetDiff,
+                projectsDiff, followupDiff, ganttDiff, configDiff
+            ];
+
+            const totalIdentical = allDiffs.reduce((acc, d) => acc + d.identical, 0);
+            const totalModified = allDiffs.reduce((acc, d) => acc + d.modified, 0);
+            const totalAdded = allDiffs.reduce((acc, d) => acc + d.added, 0);
+            const totalRemoved = allDiffs.reduce((acc, d) => acc + d.removed, 0);
+
+            document.getElementById('diff-stat-identical').textContent = totalIdentical;
+            document.getElementById('diff-stat-modified').textContent = totalModified;
+            document.getElementById('diff-stat-added').textContent = totalAdded;
+            document.getElementById('diff-stat-removed').textContent = totalRemoved;
+
+            // Remplissage du tableau comparatif complet
+            const tbody = document.getElementById('compare-table-body');
+            tbody.innerHTML = '';
+
+            const sections = [
+                { label: "Pointages d'Heures (Journal)", diff: logsDiff, unit: "saisies" },
+                { label: "Tâches & Emplacements Semainier", diff: tasksDiff, unit: "tâches" },
+                { label: "Événements Libres Semainier", diff: calDiff, unit: "événements" },
+                { label: "Nuancier des Couleurs (Projets/Cat.)", diff: colorsDiff, unit: "couleurs" },
+                { label: "Congés & Données Mensuelles", diff: monthsFinDiff, unit: "mois" },
+                { label: "Avancement des Projets (% Compta)", diff: progressDiff, unit: "avancements" },
+                { label: "Facturation Réelle par Projet", diff: billedDiff, unit: "factures" },
+                { label: "Dépenses & Amortissements", diff: expensesDiff, unit: "dépenses" },
+                { label: "Paramètres Financiers par Projet", diff: projFinDiff, unit: "projets" },
+                { label: "Budget & Rémunération Prévue", diff: budgetDiff, unit: "paramètres" },
+                { label: "Liste des Projets", diff: projectsDiff, unit: "projets" },
+                { label: "Suivi Projet & Synthèse", diff: followupDiff, unit: "sujets" },
+                { label: "Planning Gantt (Sous-catégories)", diff: ganttDiff, unit: "blocs" },
+                { label: "Configuration (Thèmes, Tâches...)", diff: configDiff, unit: "listes" }
+            ];
+
+            sections.forEach(sec => {
+                const tr = document.createElement('tr');
+                tr.className = "hover:bg-slate-50 transition-colors";
+
+                const d = sec.diff;
+                const badges = [];
+
+                if (d.modified > 0) {
+                    badges.push(`<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px]"><i class="fa-solid fa-pen mr-1"></i>${d.modified} modifiée(s)</span>`);
+                }
+                if (d.added > 0) {
+                    badges.push(`<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold text-[10px]"><i class="fa-solid fa-plus mr-1"></i>${d.added} nouvelle(s)</span>`);
+                }
+                if (d.removed > 0) {
+                    badges.push(`<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-900 font-bold text-[10px]"><i class="fa-solid fa-minus mr-1"></i>${d.removed} absente(s)</span>`);
+                }
+                if (badges.length === 0) {
+                    badges.push(`<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold text-[10px]">Strictement identique (${d.identical})</span>`);
+                }
+
+                tr.innerHTML = `
+                    <td class="p-3 font-bold text-slate-800">${sec.label}</td>
+                    <td class="p-3 text-center font-mono font-bold text-slate-600 bg-slate-50 border-x border-gray-200">
+                        ${d.currentCount} ${sec.unit}
+                    </td>
+                    <td class="p-3 text-center font-mono font-black text-indigo-700 bg-indigo-50/40">
+                        ${d.importedCount} ${sec.unit}
+                    </td>
+                    <td class="p-3 text-center">
+                        <div class="flex flex-wrap justify-center gap-1">
+                            ${badges.join(' ')}
+                        </div>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+
+            // Affichage des dates des pointages
+            document.getElementById('compare-dates-current').textContent = curDates.length > 0
+                ? `Du ${curDates[0]} au ${curDates[curDates.length - 1]} (${curDates.length} j)`
+                : "Aucun pointage en base";
+
+            document.getElementById('compare-dates-imported').textContent = impDates.length > 0
+                ? `Du ${impDates[0]} au ${impDates[impDates.length - 1]} (${impDates.length} j)`
+                : "Aucun pointage dans le fichier";
+
+            // Diagnostic Global intelligent
+            const banner = document.getElementById('compare-diagnosis-banner');
+            const icon = document.getElementById('compare-diagnosis-icon');
+            const title = document.getElementById('compare-diagnosis-title');
+            const desc = document.getElementById('compare-diagnosis-desc');
+
+            const isImportedOlder = (impDates.length > 0 && curDates.length > 0 && impDates[impDates.length - 1] < curDates[curDates.length - 1]);
+            const isImportedFewer = (impLogs.length < curLogs.length);
+
+            if (isImportedOlder || isImportedFewer || totalRemoved > 0) {
+                banner.className = "p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 flex items-start gap-3";
+                icon.className = "fa-solid fa-triangle-exclamation text-amber-600 text-base mt-0.5";
+                title.textContent = "Attention : Des données pourraient être perdues ou remplacées !";
+                desc.textContent = `Ce fichier contient ${totalModified} ligne(s) modifiée(s) (dont semainier/congés), ${totalRemoved} saisie(s) absente(s) du fichier et une dernière date (${impDates[impDates.length - 1] || 'N/A'}) comparée à votre navigateur (${curDates[curDates.length - 1] || 'N/A'}).`;
+            } else if (totalModified > 0) {
+                banner.className = "p-3.5 rounded-xl border border-blue-300 bg-blue-50 text-blue-950 flex items-start gap-3";
+                icon.className = "fa-solid fa-circle-info text-blue-600 text-base mt-0.5";
+                title.textContent = "Modifications détectées entre le fichier et votre base";
+                desc.textContent = `${totalModified} saisie(s) existante(s) (tâches, semainier, congés, compta) ont un contenu différent et seront mises à jour avec les valeurs du fichier importé.`;
+            } else {
+                banner.className = "p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-950 flex items-start gap-3";
+                icon.className = "fa-solid fa-circle-check text-emerald-600 text-base mt-0.5";
+                title.textContent = "Sauvegarde conforme et prête à être restaurée";
+                desc.textContent = `Toutes les données correspondent ou apportent ${totalAdded} nouvelle(s) saisie(s) sans écrasement préjudiciable.`;
+            }
+
+            const modal = document.getElementById('compare-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeCompareModal() {
+            const modal = document.getElementById('compare-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+            pendingImportDataScope = null;
+        }
+
+        /**
+         * Applique les données importées après validation dans le comparateur
+         */
+        function applyImportedData() {
+            if (!pendingImportDataScope) return;
+
+            const keys = Object.keys(pendingImportDataScope);
+            try {
+                keys.forEach(k => {
+                    let val = pendingImportDataScope[k];
+                    if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
+                        const objKeys = Object.keys(val);
+                        if (objKeys.length > 0 && objKeys.every(idx => !isNaN(parseInt(idx)))) {
+                            val = Object.values(val);
+                        }
+                    }
+                    localStorage.setItem(k, JSON.stringify(val));
+                });
+
+                window.dispatchEvent(new Event('storage'));
+                closeCompareModal();
+                showToast("Base de données restaurée avec succès !", "success");
+            } catch (err) {
+                showToast("Erreur lors de l'application des données : " + err.message, "error");
+            }
+        }
+
+        function showToast(message, type = "success") {
+            const toast = document.getElementById('toast');
+            const icon = document.getElementById('toast-icon');
+            document.getElementById('toast-message').textContent = message;
+
+            if (type === "success") {
+                icon.className = "fa-solid fa-circle-check text-emerald-400";
+            } else if (type === "error") {
+                icon.className = "fa-solid fa-triangle-exclamation text-rose-400";
+            } else {
+                icon.className = "fa-solid fa-circle-info text-blue-400";
+            }
+
+            toast.classList.remove('translate-y-20', 'opacity-0');
+            setTimeout(() => {
+                toast.classList.add('translate-y-20', 'opacity-0');
+            }, 3000);
+        }
+    </script>
+    <!-- ===== Export Excel (joint à la sauvegarde quotidienne et à la sauvegarde manuelle) ===== -->
+    <script>
+    (function () {
+        if (window.PWAExcelExport) return;
+        const pad = n => String(n).padStart(2, '0');
+        const readJSON = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } };
+        const fileName = () => { const d = new Date(); return `export_${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.xlsx`; };
+        const nowYM = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+        const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return `${y}-${pad(m)}`; };
+        const fyOf = ym => { const [y, m] = ym.split('-').map(Number); return m < 4 ? y - 1 : y; };
+        const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+        const monthLabel = ym => `${MONTHS[parseInt(ym.slice(5), 10) - 1]} ${ym.slice(0, 4)}`;
+        const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0); };
+        const isoToDate = s => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+        function mondayOfWeek(w) { const [y, n] = String(w).split('-W').map(Number); if (!y || !n) return null; const j4 = new Date(y, 0, 4); const m = new Date(j4); m.setDate(j4.getDate() - ((j4.getDay() + 6) % 7) + (n - 1) * 7); return m; }
+        const weekLabel = w => { const p = String(w || '').split('-W'); return p.length === 2 ? `S${p[1]} ${p[0]}` : ''; };
+        function logSecs(l) {
+            if (l.durationSeconds != null) return Number(l.durationSeconds) || 0;
+            if (!l.start || !l.end) return 0;
+            const t = s => { const [h, m] = String(s).split(':').map(Number); return (h || 0) * 3600 + (m || 0) * 60; };
+            let d = t(l.end) - t(l.start); if (d < 0) d += 86400; return d;
+        }
+        const isRemSet = f => !!f && (f.remSet === true || (f.remSet === undefined && (parseFloat(f.rem) || 0) > 0));
+
+        // ---- Dépenses : mêmes règles que la page Compta ----
+        function migrateExpense(exp) {
+            if (!exp || typeof exp !== 'object' || exp.schemaV >= 2) return exp;
+            const e = { ...exp };
+            const txt = `${e.category || ''} ${e.title || ''}`;
+            if (!e.expKind) e.expKind = (e.isLoyer === true || (e.isLoyer !== false && /loyer/i.test(txt))) ? 'loyer' : (e.isPersoPro === true ? 'properso' : 'pro');
+            const isRec = e.type === 'mensuel' || e.isRecurrent === true;
+            e.isRecurrent = isRec;
+            let start = /^\d{4}-\d{2}-\d{2}$/.test(e.date || '') ? e.date : `${new Date().getFullYear()}-${pad(new Date().getMonth() + 1)}-01`;
+            let end = e.endDate || '';
+            if (isRec) {
+                const scope = e.scope || 'from_this_year';
+                const custom = Array.isArray(e.customYears) ? e.customYears.map(Number).filter(isFinite) : [];
+                const firstFy = scope === 'since_start' ? 2021 : (scope === 'custom' ? (custom.length ? Math.min(...custom) : NaN) : (parseInt(e.startYear) || fyOf(start.slice(0, 7))));
+                if (isFinite(firstFy) && fyOf(start.slice(0, 7)) !== firstFy) start = `${firstFy}-04-01`;
+                if (scope === 'custom' && custom.length && !end) end = `${Math.max(...custom) + 1}-03`;
+            }
+            if (e.expKind !== 'pro' && /^\d{4}-\d{2}$/.test(e.persoStartMonth || '') && e.persoStartMonth > start.slice(0, 7)) start = `${e.persoStartMonth}-01`;
+            e.date = start; e.endDate = isRec ? end : ''; e.schemaV = 2;
+            return e;
+        }
+        const expKind = e => ['pro', 'properso', 'loyer'].includes(e.expKind) ? e.expKind : 'pro';
+        const expStart = e => (e.date || '').slice(0, 7);
+        const isRec = e => e.type === 'mensuel' || e.isRecurrent === true;
+        function expEnd(e) {
+            const s = expStart(e); if (!s) return '';
+            if (!isRec(e)) { const a = Math.max(1, parseInt(e.amortYears) || 1); return a <= 1 ? s : ymAdd(s, a * 12 - 1); }
+            return /^\d{4}-\d{2}$/.test(e.endDate || '') ? e.endDate : '';
+        }
+        function expAmountAt(e, m) {
+            let amt = parseFloat(e.amountHT) || 0;
+            (Array.isArray(e.priceChanges) ? e.priceChanges : []).filter(c => c && /^\d{4}-\d{2}$/.test(c.from || '') && isFinite(parseFloat(c.amount)))
+                .sort((a, b) => a.from.localeCompare(b.from)).forEach(c => { if (c.from <= m) amt = parseFloat(c.amount) || 0; });
+            return amt;
+        }
+        function expCost(e, m) {
+            const s = expStart(e); if (!s || m < s) return 0;
+            const end = expEnd(e); if (end && m > end) return 0;
+            if (e.type === 'mensuel' && e.trackReal === true && m < nowYM())
+                return (Array.isArray(e.realEntries) ? e.realEntries : []).filter(r => r && String(r.date || '').startsWith(m)).reduce((a, r) => a + (parseFloat(r.amount) || 0), 0);
+            const amt = expAmountAt(e, m);
+            if (e.type === 'mensuel') return amt;
+            if (e.isRecurrent === true) return amt / 12;
+            const a = Math.max(1, parseInt(e.amortYears) || 1);
+            return a <= 1 ? amt : amt / (a * 12);
+        }
+
+        // ===================== Feuilles =====================
+        function buildSheets() {
+            const logs = readJSON('pwa_time_logs', []);
+            const monthFin = readJSON('pwa_month_financials', {});
+            const tasks = readJSON('pwa_task_manager_data', []);
+            const follow = readJSON('pwa_project_followup_data', []);
+            const expenses = (readJSON('pwa_compta_expenses_detailed', []) || []).map(migrateExpense).filter(Boolean);
+            const billed = readJSON('pwa_compta_billed_projects', {});
+            const invStatus = readJSON('pwa_compta_invoice_status', {});
+            const budget = readJSON('pwa_compta_budget_data', {});
+            const fin = readJSON('pwa_project_financials', {});
+            const projects = readJSON('pwa_projects_data', []);
+            const projLabel = p => (fin[p] && fin[p].client) ? `${fin[p].client} - ${p}` : p;
+            const sheets = [];
+
+            // 1. Détails (toutes les saisies d'heures)
+            sheets.push({
+                name: 'Détails heures',
+                cols: [['Date', 'date', 11], ['Début', 's', 7], ['Fin', 's', 7], ['Durée (h)', 'h', 9], ['Type', 's', 11], ['Projet', 's', 22], ['Type de tâche', 's', 18], ['Tâche', 's', 22], ['TS', 's', 5], ['Précisions', 's', 45]],
+                rows: logs.filter(l => l && l.date).sort((a, b) => (a.date + (a.start || '')).localeCompare(b.date + (b.start || '')))
+                    .map(l => [isoToDate(l.date), l.start || '', l.end || '', logSecs(l) / 3600, l.mainType || '', l.project || '', l.taskGroup || '', l.taskDetail || '', l.ts ? 'Oui' : '', l.comments || ''])
+            });
+
+            // 2. Rémunération par mois (depuis le premier mois renseigné)
+            const loyerOf = m => expenses.filter(e => expKind(e) === 'loyer').reduce((a, e) => a + expCost(e, m), 0);
+            const achatsOf = m => expenses.filter(e => expKind(e) === 'properso').reduce((a, e) => a + expCost(e, m), 0);
+            const monthKeys = Object.keys(monthFin).filter(k => /^\d{4}-\d{2}$/.test(k) && (isRemSet(monthFin[k]) || (parseFloat(monthFin[k].ca) || 0) > 0)).sort();
+            const remRows = [];
+            if (monthKeys.length) {
+                const last = monthKeys[monthKeys.length - 1] > nowYM() ? monthKeys[monthKeys.length - 1] : nowYM();
+                for (let m = monthKeys[0]; m <= last; m = ymAdd(m, 1)) {
+                    const f = monthFin[m] || {};
+                    const set = isRemSet(f);
+                    const rem = parseFloat(f.rem) || 0;
+                    const loyer = loyerOf(m);
+                    const conges = Object.values(f.dailyConges || {}).reduce((a, v) => a + (parseFloat(v) || 0), 0) || (parseFloat(f.conges) || 0);
+                    remRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, set ? rem : null, set ? 'Oui' : 'Non', loyer, (set ? rem : 0) + loyer, achatsOf(m), parseFloat(f.ca) || 0, conges || null]);
+                }
+            }
+            sheets.push({
+                name: 'Rémunération',
+                cols: [['Mois (fin)', 'date', 12], ['Exercice', 's', 10], ['Rém. nette', 'eur', 12], ['Saisie', 's', 7], ['Loyer', 'eur', 10], ['Rém. + loyer', 'eur', 13], ['Achats pro/perso (HT)', 'eur', 14], ['CA facturé', 'eur', 12], ['Congés (j)', 'n', 9]],
+                rows: remRows
+            });
+
+            // 3. Tâches à faire
+            const fmap = Object.fromEntries((follow || []).map(it => [String(it.id), it]));
+            sheets.push({
+                name: 'Tâches à faire',
+                cols: [['Projet / catégorie', 's', 22], ['Sous-catégories', 's', 16], ['Tâche', 's', 40], ['Deadline', 's', 10], ['Lundi deadline', 'date', 12], ['Urgence', 's', 9], ['Prérequis en attente', 's', 35], ['Commentaire', 's', 40]],
+                rows: tasks.filter(t => t && !t.completed).sort((a, b) => (a.deadlineWeek || '9999').localeCompare(b.deadlineWeek || '9999'))
+                    .map(t => [t.mainCategory === 'projet' ? (t.project || 'Projet') : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'), (t.subCategories || []).join(', '), t.text || '',
+                        weekLabel(t.deadlineWeek), t.deadlineWeek ? mondayOfWeek(t.deadlineWeek) : null, ({ high: 'Haute', medium: 'Moyenne', low: 'Basse' })[t.urgency] || '',
+                        [...(t.prereqIds || []).map(id => fmap[String(id)]).filter(it => it && (it.type === 'diffusion' ? Object.values(it.visas || {}).some(v => /attente/i.test(String(v || ''))) : it.status !== 'resolved')).map(it => it.type === 'diffusion' ? 'VISA : ' + [it.docType, it.numero, it.title].filter(Boolean).join(' ') : it.title), t.prereqText || ''].filter(Boolean).join(' ; '), t.comment || ''])
+            });
+
+            // 4. Suivi non résolu
+            const TYPES = { sujet: 'Sujet', document: 'Document', rex: 'REX', echange: 'Échange', reunion: 'Réunion', note: 'Note', diffusion: 'Diffusion' };
+            sheets.push({
+                name: 'Suivi en attente',
+                cols: [['Projet', 's', 20], ['Type', 's', 10], ['Thème', 's', 16], ['Intervenants', 's', 20], ['Urgence', 's', 9], ['Intitulé', 's', 40], ['Précisions', 's', 45], ['Date demande', 'date', 12], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.status !== 'resolved' && it.type !== 'diffusion')
+                    .sort((a, b) => String(a.project || '').localeCompare(String(b.project || ''), 'fr') || String(a.date || '').localeCompare(String(b.date || '')))
+                    .map(it => [it.project || '', TYPES[it.type] || 'Sujet', it.theme || '', (it.intervenants || []).join(', '), it.urgency === 'urgent' ? 'Urgent' : 'Normal', it.title || '', it.notes || '', isoToDate(it.date), it.link || ''])
+            });
+            // 4 bis. Diffusions (documents diffusés et leurs VISA)
+            sheets.push({
+                name: 'Diffusions',
+                cols: [['Projet', 's', 20], ['Type de document', 's', 16], ['N°', 's', 8], ['Nom', 's', 40], ['Zone', 's', 12], ['Indice', 's', 7], ['Date diffusion', 'date', 12], ['VISA Archi', 's', 16], ['VISA BET', 's', 16], ['VISA BC', 's', 16], ['Précisions', 's', 40], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.type === 'diffusion')
+                    .sort((a, b) => String(a.project || '').localeCompare(String(b.project || ''), 'fr') || String(a.docType || '').localeCompare(String(b.docType || ''), 'fr') || String(a.numero || '').localeCompare(String(b.numero || ''), 'fr', { numeric: true }))
+                    .map(it => [it.project || '', it.docType || '', it.numero || '', it.title || '', it.zone || '', it.indice || '', isoToDate(it.date), (it.visas || {}).archi || 'NC', (it.visas || {}).bet || 'NC', (it.visas || {}).bc || 'NC', it.notes || '', it.link || ''])
+            });
+
+            // 5. Dépenses depuis le début : une ligne par dépense, une colonne par exercice
+            const starts = expenses.map(expStart).filter(Boolean).sort();
+            const fys = [];
+            if (starts.length) for (let y = fyOf(starts[0]); y <= fyOf(nowYM()); y++) fys.push(y);
+            const fyMonths = y => Array.from({ length: 12 }, (_, i) => ymAdd(`${y}-04`, i));
+            const KIND = { pro: 'Pro', properso: 'Pro/perso', loyer: 'Loyer' };
+            const expRows = expenses.map(e => {
+                const per = fys.map(y => fyMonths(y).reduce((a, m) => a + expCost(e, m), 0));
+                return [e.category || '', e.title || '', KIND[expKind(e)], e.type === 'mensuel' ? 'Mensuelle' : (isRec(e) ? 'Annuelle' : 'Ponctuelle'), isoToDate(e.date), expEnd(e) ? monthLabel(expEnd(e)) : '', parseFloat(e.amountHT) || 0, e.priceMode === 'ttc' ? 'TTC' : 'HT', ...per, per.reduce((a, v) => a + v, 0)];
+            }).sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'fr') || String(a[1]).localeCompare(String(b[1]), 'fr'));
+            if (expRows.length) {
+                const totals = fys.map((_, i) => expRows.reduce((a, r) => a + (r[8 + i] || 0), 0));
+                expRows.push({ bold: true, cells: ['TOTAL', '', '', '', null, '', null, '', ...totals, totals.reduce((a, v) => a + v, 0)] });
+            }
+            sheets.push({
+                name: 'Dépenses',
+                cols: [['Catégorie', 's', 18], ['Intitulé', 's', 28], ['Nature', 's', 10], ['Récurrence', 's', 11], ['Début', 'date', 11], ['Fin', 's', 11], ['Montant saisi', 'eur', 12], ['HT/TTC', 's', 7], ...fys.map(y => [`Ex. ${y}-${String(y + 1).slice(2)}`, 'eur', 12]), ['Total', 'eur', 13]],
+                rows: expRows
+            });
+
+            // 6. Facturation et paiements
+            const delay = Number.isFinite(parseInt(budget.invoiceDelayDays, 10)) ? parseInt(budget.invoiceDelayDays, 10) : 30;
+            const endMode = budget.invoiceDelayMode === 'end';
+            const dueOf = m => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo, 0); d.setDate(d.getDate() + delay); return endMode ? new Date(d.getFullYear(), d.getMonth() + 1, 0) : d; };
+            const today = new Date(); today.setHours(0, 0, 0, 0);
+            const invRows = [];
+            Object.keys(billed || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort().forEach(m => Object.entries(billed[m] || {}).forEach(([p, v]) => {
+                const amount = parseFloat(v) || 0; if (amount <= 0) return;
+                const st = invStatus[`${m}||${p}`] || {};
+                const due = isoToDate(st.due) || dueOf(m);
+                const late = st.paid ? null : Math.floor((today - due) / 86400000);
+                invRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, (fin[p] || {}).client || '', p, amount, due, st.paid ? 'Oui' : 'Non', isoToDate(st.paidDate), late > 0 ? late : null, st.note || '']);
+            }));
+            if (invRows.length) invRows.push({ bold: true, cells: ['TOTAL', '', '', '', invRows.reduce((a, r) => a + r[4], 0), null, '', null, null, ''] });
+            sheets.push({
+                name: 'Facturation',
+                cols: [['Mois facturé (fin)', 'date', 13], ['Exercice', 's', 10], ['Client', 's', 18], ['Projet', 's', 22], ['Montant', 'eur', 12], ['Échéance', 'date', 11], ['Réglée', 's', 7], ['Réglée le', 'date', 11], ['Retard (j)', 'n', 9], ['Note', 's', 25]],
+                rows: invRows
+            });
+
+            // 7. Synthèse par projet
+            const doneByProj = {};
+            logs.forEach(l => { if (l && l.project && l.mainType !== 'Improductif') doneByProj[l.project] = (doneByProj[l.project] || 0) + logSecs(l) / 3600; });
+            const factByProj = {};
+            Object.values(billed || {}).forEach(mo => Object.entries(mo || {}).forEach(([p, v]) => { factByProj[p] = (factByProj[p] || 0) + (parseFloat(v) || 0); }));
+            const unpaidByProj = {};
+            invRows.forEach(r => { if (Array.isArray(r) && r[6] === 'Non') unpaidByProj[r[3]] = (unpaidByProj[r[3]] || 0) + r[4]; });
+            const STATUS = { en_cours: 'En cours', a_venir: 'À venir', termine: 'Terminé' };
+            sheets.push({
+                name: 'Projets',
+                cols: [['Projet', 's', 22], ['Client', 's', 18], ['Statut', 's', 9], ['CA vendu', 'eur', 12], ['CA facturé', 'eur', 12], ['Reste à facturer', 'eur', 13], ['Non encaissé', 'eur', 12], ['H prévues', 'h', 10], ['H faites', 'h', 10], ['H restantes', 'h', 11], ['Taux horaire (€/h)', 'eur', 13], ['Tâches à faire', 'n', 10], ['Suivi en attente', 'n', 11]],
+                rows: projects.map(p => {
+                    const f = fin[p] || {}, ca = parseFloat(f.caVendu) || 0, fa = factByProj[p] || 0, hp = parseFloat(f.tempsPrevuHours) || 0, hd = doneByProj[p] || 0;
+                    return [p, f.client || '', STATUS[f.status || 'en_cours'] || '', ca || null, fa, ca ? ca - fa : null, unpaidByProj[p] || 0, hp || null, hd, hp ? hp - hd : null, hd > 0 ? fa / hd : null,
+                        tasks.filter(t => t && !t.completed && t.mainCategory === 'projet' && t.project === p).length, (follow || []).filter(it => it && it.project === p && it.status !== 'resolved').length];
+                })
+            });
+            // 8. CA prévisionnel : % cumulé saisi dans Compta → CA et heures prévus du mois
+            const progress = readJSON('pwa_compta_progress_data', {});
+            const progMonths = Object.keys(progress || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort();
+            const prevRows = [];
+            const lastPct = {};
+            progMonths.forEach(m => Object.entries(progress[m] || {}).forEach(([p, raw]) => {
+                if (raw === '' || raw === null || raw === undefined || isNaN(parseFloat(raw))) return;
+                const pct = parseFloat(raw), before = lastPct[p] || 0, delta = Math.max(0, pct - before);
+                lastPct[p] = pct;
+                const f = fin[p] || {}, ca = parseFloat(f.caVendu) || 0, hp = parseFloat(f.tempsPrevuHours) || 0;
+                prevRows.push([monthEnd(m), `${fyOf(m)}-${String(fyOf(m) + 1).slice(2)}`, f.client || '', p, pct / 100, delta / 100, delta / 100 * ca, delta / 100 * hp, parseFloat((billed[m] || {})[p]) || null]);
+            }));
+            prevRows.sort((a, b) => a[0] - b[0] || String(a[3]).localeCompare(String(b[3]), 'fr'));
+            if (prevRows.length) prevRows.push({ bold: true, cells: ['TOTAL', '', '', '', null, null, prevRows.reduce((a, r) => a + r[6], 0), prevRows.reduce((a, r) => a + r[7], 0), prevRows.reduce((a, r) => a + (r[8] || 0), 0)] });
+            sheets.push({
+                name: 'CA prévisionnel',
+                cols: [['Mois (fin)', 'date', 12], ['Exercice', 's', 10], ['Client', 's', 18], ['Projet', 's', 22], ['% cumulé', 'pct', 10], ['% du mois', 'pct', 10], ['CA prévu', 'eur', 12], ['H prévues', 'h', 10], ['CA facturé', 'eur', 12]],
+                rows: prevRows
+            });
+
+            // 9. Planning : heures prévues par semaine et par projet + capacité
+            const plan = readJSON('pwa_plan_charge', {});
+            const defCap = Number.isFinite(parseFloat(plan.defaultCapacity)) ? parseFloat(plan.defaultCapacity) : 30;
+            const holidays = y => {
+                const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f2 = Math.floor((b + 8) / 25), g = Math.floor((b - f2 + 1) / 3);
+                const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, mm = Math.floor((a + 11 * h + 22 * l) / 451);
+                const easter = new Date(y, Math.floor((h + l - 7 * mm + 114) / 31) - 1, ((h + l - 7 * mm + 114) % 31) + 1);
+                const iso = x => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+                const plus = n => { const x = new Date(easter); x.setDate(x.getDate() + n); return iso(x); };
+                return new Set([`${y}-01-01`, plus(1), `${y}-05-01`, `${y}-05-08`, plus(39), plus(50), `${y}-07-14`, `${y}-08-15`, `${y}-11-01`, `${y}-11-11`, `${y}-12-25`]);
+            };
+            const weekCap = w => {
+                const man = (plan.capacity || {})[w];
+                const mon = mondayOfWeek(w);
+                let off = 0, cg = 0;
+                for (let i = 0; i < 5 && mon; i++) {
+                    const d = new Date(mon); d.setDate(mon.getDate() + i);
+                    const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+                    if (holidays(d.getFullYear()).has(iso)) { off += 1; continue; }
+                    const v = Math.min(1, parseFloat(((monthFin[iso.slice(0, 7)] || {}).dailyConges || {})[iso]) || 0);
+                    off += v; cg += v;
+                }
+                const auto = Math.round(defCap * Math.max(0, 5 - off) / 5 * 2) / 2;
+                return { cap: man !== undefined && man !== null && man !== '' && !isNaN(parseFloat(man)) ? parseFloat(man) : auto, manual: man !== undefined && man !== null && man !== '', cg };
+            };
+            const taskName = Object.fromEntries(tasks.map(t => [String(t.id), t.text || '']));
+            const planRows = [];
+            Object.keys(plan.alloc || {}).filter(w => /^\d{4}-W\d{2}$/.test(w)).sort().forEach(w => {
+                const wk = plan.alloc[w] || {};
+                const tot = Object.values(wk).reduce((a, c) => a + (parseFloat((c || {}).h) || 0), 0);
+                const wc = weekCap(w);
+                Object.entries(wk).forEach(([p, c]) => {
+                    if (!c) return;
+                    planRows.push([mondayOfWeek(w), weekLabel(w), p === '__admin' ? 'Administratif / autre' : p, parseFloat(c.h) || 0, tot, wc.cap, wc.manual ? 'Manuelle' : 'Auto', wc.cg || null,
+                        (c.types || []).join(', '), (c.tasks || []).map(id => taskName[String(id)]).filter(Boolean).join(' ; '), c.note || '']);
+                });
+            });
+            sheets.push({
+                name: 'Planning',
+                cols: [['Lundi', 'date', 11], ['Semaine', 's', 10], ['Projet', 's', 22], ['H prévues', 'h', 10], ['Total semaine', 'h', 11], ['Capacité (h)', 'h', 11], ['Capacité saisie', 's', 12], ['Congés (j)', 'n', 9], ['Types de tâche', 's', 18], ['Tâches prévues', 's', 35], ['Note', 's', 30]],
+                rows: planRows
+            });
+
+            // 10. Tâches terminées
+            sheets.push({
+                name: 'Tâches terminées',
+                cols: [['Terminée le', 'date', 12], ['Projet / catégorie', 's', 22], ['Sous-catégories', 's', 16], ['Tâche', 's', 40], ['Deadline', 's', 10], ['Commentaire', 's', 40]],
+                rows: tasks.filter(t => t && t.completed).sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')))
+                    .map(t => [isoToDate(t.completedAt), t.mainCategory === 'projet' ? (t.project || 'Projet') : (t.mainCategory === 'perso' ? 'Perso' : 'Administratif'), (t.subCategories || []).join(', '), t.text || '', weekLabel(t.deadlineWeek), t.comment || ''])
+            });
+
+            // 11. Suivi résolu
+            sheets.push({
+                name: 'Suivi résolu',
+                cols: [['Résolu le', 'date', 11], ['Date demande', 'date', 12], ['Délai (j)', 'n', 8], ['Projet', 's', 20], ['Type', 's', 10], ['Thème', 's', 16], ['Intervenants', 's', 20], ['Intitulé', 's', 40], ['Précisions', 's', 45], ['Lien', 's', 40]],
+                rows: (follow || []).filter(it => it && it.status === 'resolved')
+                    .sort((a, b) => String(b.resolvedDate || '').localeCompare(String(a.resolvedDate || '')))
+                    .map(it => { const r = isoToDate(it.resolvedDate), d = isoToDate(it.date); return [r, d, r && d ? Math.round((r - d) / 86400000) : null, it.project || '', TYPES[it.type] || 'Sujet', it.theme || '', (it.intervenants || []).join(', '), it.title || '', it.notes || '', it.link || '']; })
+            });
+            return sheets;
+        }
+
+        // ===================== Écriture .xlsx (sans librairie externe) =====================
+        const xmlEsc = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+        const colName = i => { let s = ''; i++; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
+        const excelDate = d => (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(1899, 11, 30)) / 86400000;
+        // styles : 0 normal · 1 en-tête · 2 date · 3 euro · 4 heures · 5 entier · 6 total texte · 7 total euro · 8 total heures
+        const STYLE = { s: 0, date: 2, eur: 3, h: 4, n: 5, pct: 9 };
+        const STYLE_BOLD = { s: 6, date: 6, eur: 7, h: 8, n: 8, pct: 8 };
+        function sheetXml(sh) {
+            const cols = sh.cols;
+            let rowsXml = `<row r="1">${cols.map((c, i) => `<c r="${colName(i)}1" t="inlineStr" s="1"><is><t xml:space="preserve">${xmlEsc(c[0])}</t></is></c>`).join('')}</row>`;
+            sh.rows.forEach((row, ri) => {
+                const r = ri + 2;
+                const bold = !Array.isArray(row) && row.bold;
+                const cells = Array.isArray(row) ? row : row.cells;
+                rowsXml += `<row r="${r}">` + cells.map((v, ci) => {
+                    if (v === null || v === undefined || v === '') return '';
+                    const kind = (cols[ci] || [])[1] || 's';
+                    const ref = `${colName(ci)}${r}`;
+                    const st = (bold ? STYLE_BOLD : STYLE)[kind] ?? 0;
+                    if (v instanceof Date) return isNaN(v) ? '' : `<c r="${ref}" s="${bold ? 6 : 2}"><v>${excelDate(v)}</v></c>`;
+                    if (typeof v === 'number') return isFinite(v) ? `<c r="${ref}" s="${st}"><v>${kind === 'pct' ? Math.round(v * 10000) / 10000 : Math.round(v * 100) / 100}</v></c>` : '';
+                    return `<c r="${ref}" t="inlineStr" s="${bold ? 6 : 0}"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+                }).join('') + '</row>';
+            });
+            const lastRef = `${colName(cols.length - 1)}${Math.max(1, sh.rows.length + 1)}`;
+            return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<cols>${cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c[2] || 12}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${rowsXml}</sheetData>
+${sh.rows.length ? `<autoFilter ref="A1:${lastRef}"/>` : ''}
+</worksheet>`;
+        }
+        function workbookFiles(sheets) {
+            const files = {};
+            const names = sheets.map(s => s.name.replace(/[\\\/\?\*\[\]:]/g, '-').slice(0, 31));
+            files['[Content_Types].xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`;
+            files['_rels/.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
+            files['xl/workbook.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((n, i) => `<sheet name="${xmlEsc(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`;
+            files['xl/_rels/workbook.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+            files['xl/styles.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0\\ &quot;€&quot;"/><numFmt numFmtId="165" formatCode="0.0"/><numFmt numFmtId="166" formatCode="dd/mm/yyyy"/></numFmts>
+<fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="10">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+<xf numFmtId="164" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="165" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+            sheets.forEach((s, i) => { files[`xl/worksheets/sheet${i + 1}.xml`] = sheetXml(s); });
+            return files;
+        }
+        // ZIP « stocké » (sans compression) : lisible par Excel, LibreOffice, Numbers
+        const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+        const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+        function zip(files) {
+            const enc = new TextEncoder();
+            const now = new Date();
+            const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+            const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+            const parts = [], central = [];
+            let offset = 0;
+            Object.entries(files).forEach(([name, text]) => {
+                const nameB = enc.encode(name), data = enc.encode(text), crc = crc32(data);
+                const h = new DataView(new ArrayBuffer(30));
+                h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+                h.setUint16(10, dosTime, true); h.setUint16(12, dosDate, true); h.setUint32(14, crc, true);
+                h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nameB.length, true); h.setUint16(28, 0, true);
+                parts.push(new Uint8Array(h.buffer), nameB, data);
+                const c = new DataView(new ArrayBuffer(46));
+                c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+                c.setUint16(12, dosTime, true); c.setUint16(14, dosDate, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+                c.setUint16(28, nameB.length, true); c.setUint16(30, 0, true); c.setUint16(32, 0, true); c.setUint16(34, 0, true); c.setUint16(36, 0, true); c.setUint32(38, 0, true); c.setUint32(42, offset, true);
+                central.push(new Uint8Array(c.buffer), nameB);
+                offset += 30 + nameB.length + data.length;
+            });
+            const cdSize = central.reduce((a, b) => a + b.length, 0);
+            const end = new DataView(new ArrayBuffer(22));
+            end.setUint32(0, 0x06054b50, true); end.setUint16(8, Object.keys(files).length, true); end.setUint16(10, Object.keys(files).length, true);
+            end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+            return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        }
+
+        function buildBlob() { return zip(workbookFiles(buildSheets())); }
+        // Enregistre dans le dossier lié (si autorisé), sinon télécharge
+        async function save(dirHandle) {
+            const blob = buildBlob();
+            if (dirHandle && dirHandle.queryPermission) {
+                try {
+                    if (await dirHandle.queryPermission({ mode: 'readwrite' }) === 'granted') {
+                        const fh = await dirHandle.getFileHandle(fileName(), { create: true });
+                        const w = await fh.createWritable(); await w.write(blob); await w.close();
+                        return 'dossier';
+                    }
+                } catch (e) { console.warn('Export Excel (dossier) :', e); }
+            }
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = fileName();
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 3000);
+            return 'téléchargement';
+        }
+        window.PWAExcelExport = { buildSheets, buildBlob, save, fileName };
+    })();
+    </script>
+    <!-- ===== Sauvegarde automatique quotidienne (identique sur toutes les pages) ===== -->
+    <script>
+    (function () {
+        if (window.PWAAutoBackup) return;
+        const SET_KEY = 'autobackup_settings', LAST_KEY = 'autobackup_last', LOCK_KEY = 'autobackup_lock', INFO_KEY = 'autobackup_info';
+        const IDB_DB = 'EspaceTravailBackupDB', IDB_STORE = 'handles', IDB_KEY = 'defaultSauvegardeDirHandle';
+        const pad = n => String(n).padStart(2, '0');
+        const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+        const fileName = () => { const d = new Date(); return `sauvegarde_${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.json`; };
+        function getSettings() {
+            let s = {};
+            try { s = JSON.parse(localStorage.getItem(SET_KEY) || 'null') || {}; } catch (e) { s = {}; }
+            return { enabled: s.enabled !== false, time: /^\d{2}:\d{2}$/.test(s.time || '') ? s.time : '11:00', silent: s.silent === true };
+        }
+        function saveSettings(s) {
+            const cur = getSettings();
+            localStorage.setItem(SET_KEY, JSON.stringify({ enabled: s.enabled !== undefined ? !!s.enabled : cur.enabled, time: /^\d{2}:\d{2}$/.test(s.time || '') ? s.time : cur.time, silent: s.silent !== undefined ? !!s.silent : cur.silent }));
+        }
+        function getLastInfo() { try { return JSON.parse(localStorage.getItem(INFO_KEY) || 'null'); } catch (e) { return null; } }
+        // Même contenu que le bouton disquette de l'accueil : tout le stockage local
+        function dump() {
+            const out = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k === LOCK_KEY) continue;
+                const v = localStorage.getItem(k);
+                try { out[k] = JSON.parse(v); } catch (e) { out[k] = v; }
+            }
+            delete out.__export_at; out.__export_at = new Date().toISOString();
+            return JSON.stringify(out, null, 2);
+        }
+        // Dossier « sauvegarde » lié depuis l'accueil (clic droit sur la disquette)
+        function getHandle() {
+            return new Promise(resolve => {
+                if (!window.indexedDB) return resolve(null);
+                let req;
+                try { req = indexedDB.open(IDB_DB, 1); } catch (e) { return resolve(null); }
+                req.onupgradeneeded = e => { const db = e.target.result; if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE); };
+                req.onerror = () => resolve(null);
+                req.onsuccess = () => {
+                    try {
+                        const g = req.result.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(IDB_KEY);
+                        g.onsuccess = () => resolve(g.result || null);
+                        g.onerror = () => resolve(null);
+                    } catch (e) { resolve(null); }
+                };
+            });
+        }
+        async function writeToFolder(handle, text, allowPrompt) {
+            if (!handle || !handle.queryPermission) return false;
+            let perm = await handle.queryPermission({ mode: 'readwrite' });
+            if (perm !== 'granted' && allowPrompt) perm = await handle.requestPermission({ mode: 'readwrite' });
+            if (perm !== 'granted') return false;
+            const fh = await handle.getFileHandle(fileName(), { create: true });
+            const w = await fh.createWritable();
+            await w.write(text);
+            await w.close();
+            return true;
+        }
+        function download(text) {
+            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+            const a = document.createElement('a');
+            a.href = url; a.download = fileName();
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        }
+        function markDone(how, folder) {
+            localStorage.setItem(LAST_KEY, todayStr());
+            localStorage.setItem(INFO_KEY, JSON.stringify({ at: new Date().toISOString(), how, folder: folder || '', file: fileName() }));
+            try { window.dispatchEvent(new CustomEvent('autobackup-done')); } catch (e) {}
+        }
+        function notify(msg, isError) {
+            const el = document.createElement('div');
+            el.textContent = msg;
+            el.style.cssText = `position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:9999;padding:9px 16px;border-radius:12px;font:600 12px system-ui,sans-serif;color:#fff;background:${isError ? '#e11d48' : '#059669'};box-shadow:0 8px 24px rgba(0,0,0,.2);max-width:90vw;text-align:center`;
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 4500);
+        }
+        let bannerShown = false;
+        function showPermissionBanner() {
+            if (bannerShown || document.getElementById('autobackup-banner')) return;
+            bannerShown = true;
+            const b = document.createElement('div');
+            b.id = 'autobackup-banner';
+            b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9998;background:#1e1b4b;color:#fff;border-radius:14px;padding:12px 14px;font:500 12px system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.25);max-width:320px';
+            b.innerHTML = '<div style="font-weight:800;margin-bottom:4px">💾 Sauvegarde automatique du jour</div><div style="opacity:.85;margin-bottom:8px">Le navigateur demande d\'autoriser à nouveau l\'accès au dossier « sauvegarde ».</div><div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap"><button type="button" data-a="silent" title="Ne plus demander : la sauvegarde sera téléchargée automatiquement dans le dossier Téléchargements" style="background:transparent;color:#a5b4fc;border:0;padding:4px 6px;font-weight:700;cursor:pointer;text-decoration:underline">Ne plus demander</button><button type="button" data-a="later" style="background:transparent;color:#c7d2fe;border:1px solid #6366f1;border-radius:8px;padding:4px 10px;font-weight:700;cursor:pointer">Plus tard</button><button type="button" data-a="go" style="background:#6366f1;color:#fff;border:0;border-radius:8px;padding:4px 12px;font-weight:800;cursor:pointer">Sauvegarder</button></div>';
+            b.addEventListener('click', async e => {
+                const a = e.target && e.target.dataset && e.target.dataset.a;
+                if (a === 'later') b.remove();
+                if (a === 'silent') { saveSettings({ silent: true }); b.remove(); await run(false); }
+                if (a === 'go') { b.remove(); await run(true); }
+            });
+            document.body.appendChild(b);
+        }
+        // manual = true : clic de l'utilisateur (le navigateur peut alors demander l'autorisation)
+        async function run(manual) {
+            const text = dump();
+            let handle = null;
+            try { handle = await getHandle(); } catch (e) { handle = null; }
+            if (handle && handle.queryPermission) {
+                try {
+                    if (await writeToFolder(handle, text, !!manual)) {
+                        try { if (window.PWAExcelExport) await window.PWAExcelExport.save(handle); } catch (e) { console.warn('Export Excel :', e); }
+                        markDone('dossier', handle.name);
+                        notify(`Sauvegarde automatique enregistrée : ${handle.name}/${fileName()}`);
+                        return true;
+                    }
+                } catch (e) { console.warn('Sauvegarde automatique (dossier) :', e); }
+                // Mode « sans demander » : téléchargement direct dans Téléchargements, sans fenêtre
+                if (!manual && !getSettings().silent) { showPermissionBanner(); return false; }
+                if (manual === true) { notify("Accès au dossier refusé : sauvegarde téléchargée à la place", true); }
+            }
+            // Aucun dossier lié (ou accès refusé) : téléchargement du fichier
+            download(text);
+            try { if (window.PWAExcelExport) setTimeout(() => window.PWAExcelExport.save(null), 600); } catch (e) { console.warn('Export Excel :', e); }
+            markDone('téléchargement');
+            notify(`Sauvegarde automatique téléchargée : ${fileName()}`);
+            return true;
+        }
+        function isDue() {
+            const s = getSettings();
+            if (!s.enabled) return false;
+            if (localStorage.getItem(LAST_KEY) === todayStr()) return false;
+            const now = new Date();
+            const [h, m] = s.time.split(':').map(Number);
+            return now.getHours() * 60 + now.getMinutes() >= h * 60 + m;
+        }
+        let running = false;
+        async function check() {
+            if (running || !isDue()) return;
+            // Un seul onglet à la fois (verrou de 2 minutes)
+            const lock = parseInt(localStorage.getItem(LOCK_KEY) || '0', 10);
+            if (Date.now() - lock < 120000) return;
+            localStorage.setItem(LOCK_KEY, String(Date.now()));
+            running = true;
+            try { await run(false); } catch (e) { console.warn('Sauvegarde automatique :', e); } finally { running = false; }
+        }
+        window.PWAAutoBackup = { runNow: () => run(true), getSettings, saveSettings, getLastInfo, check };
+        setTimeout(check, 2500);
+        setInterval(check, 60000);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+    })();
+    </script>
+
+    <script>
+        // ===== Réglages de la sauvegarde automatique (page d'accueil) =====
+        function formatAutoBackupInfo() {
+            const ab = window.PWAAutoBackup;
+            if (!ab) return { short: '', long: '' };
+            const s = ab.getSettings();
+            const info = ab.getLastInfo();
+            let last = 'aucune pour le moment';
+            if (info && info.at) {
+                const d = new Date(info.at);
+                const p = n => String(n).padStart(2, '0');
+                last = `${p(d.getDate())}/${p(d.getMonth() + 1)} à ${p(d.getHours())}h${p(d.getMinutes())} (${info.how === 'dossier' ? 'dossier ' + (info.folder || '') : 'téléchargement'})`;
+            }
+            const when = s.enabled ? `tous les jours à ${s.time.replace(':', 'h')}` : 'désactivée';
+            return { short: `Sauvegarde auto ${when} · dernière : ${last}`, long: `Dernière sauvegarde : ${last}` };
+        }
+        function refreshAutoBackupUI() {
+            const ab = window.PWAAutoBackup;
+            if (!ab) return;
+            const s = ab.getSettings();
+            const en = document.getElementById('autobackup-enabled');
+            const tm = document.getElementById('autobackup-time');
+            if (en) en.checked = s.enabled;
+            const sl = document.getElementById('autobackup-silent');
+            if (sl) sl.checked = s.silent;
+            if (tm && document.activeElement !== tm) tm.value = s.time;
+            const f = formatAutoBackupInfo();
+            const st = document.getElementById('autobackup-status-text');
+            if (st) st.textContent = f.short;
+            const ll = document.getElementById('autobackup-last-label');
+            if (ll) ll.textContent = f.long;
+        }
+        function saveAutoBackupSettingsFromUI() {
+            if (!window.PWAAutoBackup) return;
+            window.PWAAutoBackup.saveSettings({
+                enabled: document.getElementById('autobackup-enabled').checked,
+                time: document.getElementById('autobackup-time').value || '11:00',
+                silent: !!document.getElementById('autobackup-silent')?.checked
+            });
+            refreshAutoBackupUI();
+            window.PWAAutoBackup.check();
+        }
+        async function runAutoBackupNowFromUI() {
+            if (!window.PWAAutoBackup) return;
+            await window.PWAAutoBackup.runNow();
+            refreshAutoBackupUI();
+        }
+        window.addEventListener('autobackup-done', refreshAutoBackupUI);
+        window.addEventListener('storage', e => { if (e.key && e.key.startsWith('autobackup_')) refreshAutoBackupUI(); });
+        document.addEventListener('DOMContentLoaded', refreshAutoBackupUI);
+        if (document.readyState !== 'loading') refreshAutoBackupUI();
+        setInterval(refreshAutoBackupUI, 60000);
+    </script>
+</body>
+</html>
