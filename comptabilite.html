@@ -966,10 +966,17 @@
             <div class="p-3 sm:p-4 space-y-5">
                 <div>
                     <div class="flex flex-wrap justify-between items-center gap-2 mb-1.5">
-                        <span class="text-xs font-black uppercase tracking-wide text-emerald-800"><i class="fa-solid fa-receipt mr-1"></i>CA facturé par année</span>
+                        <span class="text-xs font-black uppercase tracking-wide text-emerald-800"><i class="fa-solid fa-receipt mr-1"></i>CA facturé + prévisionnel par année</span>
                         <span id="evol-ca-stats" class="text-[11px] font-semibold text-gray-500"></span>
                     </div>
                     <div class="w-full h-60 sm:h-64 relative"><canvas id="evol-ca-chart"></canvas></div>
+                </div>
+                <div>
+                    <div class="flex flex-wrap justify-between items-center gap-2 mb-1.5">
+                        <span class="text-xs font-black uppercase tracking-wide text-purple-800"><i class="fa-solid fa-clock mr-1"></i>Heures par année (projet / admin)</span>
+                        <span id="evol-hours-stats" class="text-[11px] font-semibold text-gray-500"></span>
+                    </div>
+                    <div class="w-full h-60 sm:h-64 relative"><canvas id="evol-hours-chart"></canvas></div>
                 </div>
                 <div>
                     <div class="flex flex-wrap justify-between items-center gap-2 mb-1.5">
@@ -984,6 +991,13 @@
                         <span id="evol-exp-stats" class="text-[11px] font-semibold text-gray-500"></span>
                     </div>
                     <div class="w-full h-60 sm:h-64 relative"><canvas id="evol-exp-chart"></canvas></div>
+                </div>
+                <div>
+                    <div class="flex flex-wrap justify-between items-center gap-2 mb-1.5">
+                        <span class="text-xs font-black uppercase tracking-wide text-indigo-800"><i class="fa-solid fa-table-list mr-1"></i>Indicateurs par année</span>
+                        <span class="text-[10px] font-semibold text-gray-400">Mêmes calculs que le Récap · mois terminés uniquement · moyenne sur toute la période</span>
+                    </div>
+                    <div class="overflow-x-auto border border-gray-100 rounded-xl"><table class="w-full text-xs" id="evol-indic-table"></table></div>
                 </div>
             </div>
         </div>
@@ -2571,7 +2585,7 @@
             // moyenne et tendance : périodes terminées avec une valeur
             const pts = [];
             // toutes les années comptent dans la moyenne, y compris les années incomplètes
-            periods.forEach((p, i) => { if (values[i] !== null) pts.push([i, values[i]]); });
+            periods.forEach((p, i) => { if (values[i] !== null && !p.future) pts.push([i, values[i]]); });
             const avg = pts.length ? pts.reduce((a, [, y]) => a + y, 0) / pts.length : null;
             const tr = linearTrend(pts);
             const firstIdx = pts.length ? pts[0][0] : 0;
@@ -2579,7 +2593,7 @@
             const trendData = periods.map((p, i) => tr && i >= firstIdx ? Math.max(0, Math.round(tr.a * i + tr.b)) : null);
             const seps = [];
             periods.forEach((p, i) => { if (p.startsExercise && i > 0) seps.push({ index: i, label: `Ex. ${p.fy}-${String(p.fy + 1).slice(2)}` }); });
-            const eur = v => `${Math.round(v).toLocaleString('fr-FR')} €`;
+            const eur = opts.unit === 'h' ? (v => `${Math.round(v).toLocaleString('fr-FR')} h`) : (v => `${Math.round(v).toLocaleString('fr-FR')} €`);
             evolCharts[id] = new Chart(canvas.getContext('2d'), {
                 type: 'bar',
                 data: {
@@ -2604,7 +2618,7 @@
                     },
                     scales: {
                         x: { stacked: !!opts.parts, grid: { display: false }, ticks: { font: { size: 10, weight: 'bold' }, maxRotation: 0, autoSkip: true } },
-                        y: { stacked: !!opts.parts, beginAtZero: true, grid: { color: '#f1f5f9' }, ticks: { font: { size: 10 }, callback: v => v >= 1000 ? `${Math.round(v / 1000)}k €` : `${v} €` } }
+                        y: { stacked: !!opts.parts, beginAtZero: true, grid: { color: '#f1f5f9' }, ticks: { font: { size: 10 }, callback: v => opts.unit === 'h' ? `${v} h` : (v >= 1000 ? `${Math.round(v / 1000)}k €` : `${v} €`) } }
                     }
                 },
                 plugins: [exerciseSeparatorPlugin]
@@ -2620,16 +2634,16 @@
         }
 
         // Années (exercice ou civile) de l'année du premier mois jusqu'à l'année en cours
-        function buildYearPeriods(firstYM, manualYears) {
+        function buildYearPeriods(firstYM, manualYears, lastYM) {
             const fyOf = ym => evolExpMode === 'fiscal' ? parseInt(ym.slice(0, 4), 10) - (parseInt(ym.slice(5), 10) < 4 ? 1 : 0) : parseInt(ym.slice(0, 4), 10);
-            const yEnd = fyOf(nowYM());
+            const yEnd = fyOf(lastYM && lastYM > nowYM() ? lastYM : nowYM());
             const y0 = Math.min(fyOf(firstYM), ...(manualYears || []).map(Number).filter(n => n > 1990 && n <= yEnd));
             const out = [];
             for (let y = y0; y <= yEnd; y++) {
                 const months = getMonthsForPeriod(y, evolExpMode);
                 // 1re année incomplète (activité démarrée en cours d'année) : affichée mais hors moyenne / tendance
                 const partial = y === y0 && months[0] < firstYM;
-                out.push({ key: String(y), label: evolExpMode === 'fiscal' ? `${y}-${String(y + 1).slice(2)}` : String(y), months, startsExercise: false, current: y === yEnd, partial });
+                out.push({ key: String(y), label: evolExpMode === 'fiscal' ? `${y}-${String(y + 1).slice(2)}` : String(y), months, startsExercise: false, current: y === fyOf(nowYM()), future: y > fyOf(nowYM()), partial });
             }
             return out;
         }
@@ -2647,15 +2661,48 @@
             const caKeys = keys.filter(k => (parseFloat((monthFinancials[k] || {}).ca) || 0) > 0);
             const caStats = document.getElementById('evol-ca-stats');
             const manCa = evolManualFor('ca');
-            if (caKeys.length || Object.keys(manCa).length) {
-                const first = caKeys[0] || cur;
-                const periods = buildYearPeriods(first, Object.keys(manCa));
-                const values = periods.map(p => manCa[p.key] !== undefined ? Math.round(manCa[p.key])
-                    : (!caKeys.length || p.months[p.months.length - 1] < first ? null : Math.round(p.months.reduce((a, m) => a + (parseFloat((monthFinancials[m] || {}).ca) || 0), 0))));
+            const prevByMonth = evolForecastByMonth();
+            const prevMonths = Object.keys(prevByMonth).sort();
+            if (caKeys.length || Object.keys(manCa).length || prevMonths.length) {
+                const first = caKeys[0] || prevMonths[0] || cur;
+                const periods = buildYearPeriods(first, Object.keys(manCa), prevMonths[prevMonths.length - 1]);
+                const fact = periods.map(p => manCa[p.key] !== undefined ? Math.round(manCa[p.key])
+                    : (p.months[p.months.length - 1] < first ? null : Math.round(p.months.reduce((a, m) => a + (parseFloat((monthFinancials[m] || {}).ca) || 0), 0))));
+                const prev = periods.map(p => Math.round(p.months.reduce((a, m) => a + (prevByMonth[m] || 0), 0)));
+                const values = periods.map((p, i) => fact[i] === null && !prev[i] ? null : (fact[i] || 0) + prev[i]);
                 const isMan = periods.map(p => manCa[p.key] !== undefined);
-                const r = drawEvolChart('evol-ca-chart', periods, values, { label: 'CA facturé', color: isMan.map(x => x ? 'rgba(16, 185, 129, 0.35)' : 'rgba(16, 185, 129, 0.85)'), footer: i => isMan[i] ? ['Saisie manuelle'] : [] });
-                if (caStats && r) caStats.textContent = r.avg !== null ? `Moyenne : ${r100(r.avg)} / an (≈ ${r100(r.avg / 12)} / mois)` : '';
+                const r = drawEvolChart('evol-ca-chart', periods, values, {
+                    label: 'CA facturé', color: 'rgba(16, 185, 129, 0.85)',
+                    parts: [
+                        { label: 'CA facturé', data: fact.map((v, i) => values[i] === null ? null : (v || 0)), color: isMan.map(x => x ? 'rgba(16, 185, 129, 0.35)' : 'rgba(16, 185, 129, 0.85)') },
+                        { label: 'CA prévisionnel', data: prev.map((v, i) => values[i] === null ? null : v), color: 'rgba(59, 130, 246, 0.8)' }
+                    ],
+                    footer: i => values[i] === null ? [] : [`Total : ${fmtEur(values[i])}`, ...(isMan[i] ? ['Facturé : saisie manuelle'] : []), ...(periods[i].future ? ['Année à venir : hors moyenne'] : [])]
+                });
+                if (caStats && r) caStats.textContent = r.avg !== null ? `Moyenne facturé + prévisionnel : ${r100(r.avg)} / an (≈ ${r100(r.avg / 12)} / mois)` : '';
             } else if (caStats) caStats.textContent = 'Aucun CA facturé saisi';
+
+            // --- Heures par année : projet / admin ---
+            const hByMonth = evolHoursByMonth();
+            const hMonths = Object.keys(hByMonth).filter(m => m <= cur).sort();
+            const hStats = document.getElementById('evol-hours-stats');
+            if (hMonths.length) {
+                const periods = buildYearPeriods(hMonths[0]);
+                const proj = periods.map(p => p.months.reduce((a, m) => a + ((hByMonth[m] || {}).proj || 0), 0));
+                const adm = periods.map(p => p.months.reduce((a, m) => a + ((hByMonth[m] || {}).admin || 0), 0));
+                const values = periods.map((p, i) => Math.round(proj[i] + adm[i]));
+                const r = drawEvolChart('evol-hours-chart', periods, values, {
+                    unit: 'h', label: 'Heures',
+                    parts: [
+                        { label: 'Heures projet', data: proj.map(Math.round), color: 'rgba(147, 51, 234, 0.8)' },
+                        { label: 'Heures admin', data: adm.map(Math.round), color: 'rgba(148, 163, 184, 0.8)' }
+                    ],
+                    footer: i => [`Total : ${values[i].toLocaleString('fr-FR')} h`, values[i] ? `Part projet : ${Math.round(proj[i] / values[i] * 100)} %` : '']
+                });
+                const n = periods.length, tp = proj.reduce((a, b) => a + b, 0), ta = adm.reduce((a, b) => a + b, 0);
+                if (hStats && r) hStats.textContent = `Moyenne / an : projet ${Math.round(tp / n).toLocaleString('fr-FR')} h · admin ${Math.round(ta / n).toLocaleString('fr-FR')} h · total ${Math.round((tp + ta) / n).toLocaleString('fr-FR')} h`;
+            } else if (hStats) hStats.textContent = 'Aucune heure saisie';
+            renderEvolIndicators(hByMonth);
 
             // --- Rémunération par année : mêmes calculs que le bloc « Rémunération » ---
             // total = somme des rém. des 12 mois ; moyenne / mois = total ÷ mois saisis (un 0 saisi compte) ;
@@ -2713,6 +2760,93 @@
                 const r = drawEvolChart('evol-exp-chart', periods, values, { label: 'Dépenses', color: isManE.map(x => x ? 'rgba(244, 63, 94, 0.35)' : 'rgba(244, 63, 94, 0.8)'), footer: i => isManE[i] ? ['Saisie manuelle'] : [] });
                 if (expStats && r) expStats.textContent = r.avg !== null ? `Moyenne : ${r100(r.avg)} / an` : '';
             } else if (expStats) expStats.textContent = 'Aucune dépense saisie';
+        }
+
+        // ===================== ÉVOLUTION : PRÉVISIONNEL, HEURES, INDICATEURS =====================
+        // CA prévisionnel des mois non encore facturés (à partir du mois en cours), comme le suivi de trésorerie
+        function evolForecastByMonth() {
+            const cur = getCurrentMonthKey(), out = {};
+            const billed = new Set();
+            try { getInvoices().forEach(inv => billed.add(invKey(inv.m, inv.p))); } catch (e) {}
+            Object.keys(comptaProgress || {}).filter(m => /^\d{4}-\d{2}$/.test(m) && m >= cur).forEach(m => {
+                const seen = new Set();
+                Object.keys(comptaProgress[m] || {}).forEach(raw => {
+                    const p = cleanProjectName(raw);
+                    if (!p || seen.has(p) || billed.has(invKey(m, p))) return;
+                    seen.add(p);
+                    const ht = getProjectMonthForecast(m, p).caPrevu;
+                    if (ht > 0) out[m] = (out[m] || 0) + ht;
+                });
+            });
+            return out;
+        }
+        // Heures par mois : projet (comme le Récap : projet renseigné, hors « Improductif » / « - ») et admin (le reste)
+        function evolLogSeconds(l) {
+            if (l.durationSeconds != null) return parseFloat(l.durationSeconds) || 0;
+            const t = x => { const p = String(x || '').split(':').map(Number); return (p[0] || 0) * 3600 + (p[1] || 0) * 60 + (p[2] || 0); };
+            if (l.start && l.end) { const d = t(l.end) - t(l.start); return d > 0 ? d : 0; }
+            return 0;
+        }
+        function evolHoursByMonth() {
+            let logs = [];
+            try { logs = JSON.parse(localStorage.getItem(LOGS_KEY) || '[]') || []; } catch (e) { logs = []; }
+            const out = {};
+            (Array.isArray(logs) ? logs : []).forEach(l => {
+                if (!l || !/^\d{4}-\d{2}/.test(l.date || '')) return;
+                const m = l.date.slice(0, 7), h = evolLogSeconds(l) / 3600;
+                if (!h) return;
+                const o = out[m] = out[m] || { proj: 0, admin: 0 };
+                if (l.project && l.project !== 'Improductif' && l.project !== '-') o.proj += h; else o.admin += h;
+            });
+            return out;
+        }
+        // Indicateurs du Récap, par année / exercice et en moyenne depuis le début (mois terminés)
+        function renderEvolIndicators(hByMonth) {
+            const table = document.getElementById('evol-indic-table');
+            if (!table) return;
+            const cur = getCurrentMonthKey(), lastDone = ymAdd(cur, -1);
+            const starts = [];
+            Object.keys(monthFinancials).filter(k => /^\d{4}-\d{2}$/.test(k)).forEach(k => { const f = monthFinancials[k] || {}; if ((parseFloat(f.ca) || 0) > 0 || isRemSet(f)) starts.push(k); });
+            Object.keys(hByMonth).forEach(k => starts.push(k));
+            const first = starts.filter(k => k <= lastDone).sort()[0];
+            if (!first) { table.innerHTML = '<tbody><tr><td class="p-4 text-center text-gray-400">Aucune donnée sur des mois terminés</td></tr></tbody>'; return; }
+            const ttcFactor = e => getExpenseTTCFactor(e);
+            const calc = months => {
+                const k = months.length;
+                let ca = 0, rem = 0, hTot = 0, hProj = 0;
+                months.forEach(m => {
+                    const f = monthFinancials[m] || {};
+                    ca += parseFloat(f.ca) || 0; rem += parseFloat(f.rem) || 0;
+                    const h = hByMonth[m] || {}; hProj += h.proj || 0; hTot += (h.proj || 0) + (h.admin || 0);
+                });
+                const loyer = getPersoTotalForMonths('loyer', months);
+                const achats = detailedExpenses.filter(e => getExpenseKind(e) === 'properso').reduce((a, e) => a + getExpenseCostForMonths(e, months) * ttcFactor(e), 0);
+                return { k, rem: rem / k, loyer: loyer / k, achats: achats / k, eff: (rem + loyer + achats) / k, caH: hProj > 0 ? ca / hProj : 0, tauxEff: hTot > 0 ? (rem + loyer + achats) / hTot : 0 };
+            };
+            const cols = buildYearPeriods(first).map(p => ({ label: p.label, months: p.months.filter(m => m >= first && m <= lastDone) })).filter(c => c.months.length);
+            const all = []; for (let m = first; m <= lastDone; m = ymAdd(m, 1)) all.push(m);
+            cols.forEach(c => { c.r = calc(c.months); c.sub = c.months.length < 12 ? `${c.months.length} mois` : ''; });
+            const avg = calc(all);
+            const hasLoyer = cols.some(c => c.r.loyer > 0), hasAchats = cols.some(c => c.r.achats > 0);
+            const eurM = v => v > 0 ? `${Math.round(v).toLocaleString('fr-FR')} €/m` : '<span class="text-gray-300">-</span>';
+            const eurH = v => v > 0 ? `${Math.round(v).toLocaleString('fr-FR')} €/h` : '<span class="text-gray-300">-</span>';
+            const rows = [
+                ['fa-sack-dollar text-emerald-600', 'Rémunération moy. / mois', r => eurM(r.rem), 'text-emerald-700'],
+                ...(hasLoyer ? [['fa-house-chimney text-amber-600', 'Loyer perçu moy. / mois (revenu foncier)', r => eurM(r.loyer), 'text-amber-700']] : []),
+                ...(hasAchats ? [['fa-bag-shopping text-violet-600', 'Achats pro/perso moy. / mois (TTC)', r => eurM(r.achats), 'text-violet-700']] : []),
+                ...((hasLoyer || hasAchats) ? [['fa-hand-holding-dollar text-emerald-700', 'Rém. effective moy. / mois (rém. + loyer + achats)', r => eurM(r.eff), 'text-emerald-800 font-black']] : []),
+                ['fa-tag text-blue-600', 'CA / heure projet (PV)', r => eurH(r.caH), 'text-blue-600 font-black'],
+                ['fa-wallet text-emerald-600', 'Taux horaire effectif (Rém. effective / H. tot.)', r => eurH(r.tauxEff), 'text-emerald-700 font-black']
+            ];
+            table.innerHTML = `<thead><tr class="bg-gray-50 text-[10px] uppercase tracking-wide text-gray-500">
+                <th class="text-left px-3 py-2 sticky left-0 bg-gray-50 min-w-[230px]">Indicateur</th>
+                ${cols.map(c => `<th class="text-right px-3 py-2 whitespace-nowrap">${c.label}${c.sub ? `<div class="normal-case font-semibold text-gray-400">${c.sub}</div>` : ''}</th>`).join('')}
+                <th class="text-right px-3 py-2 whitespace-nowrap bg-indigo-50 text-indigo-700">Moyenne depuis début<div class="normal-case font-semibold text-indigo-400">${all.length} mois</div></th>
+            </tr></thead><tbody>${rows.map(([ic, lb, fn, cl]) => `<tr class="border-t border-gray-100 hover:bg-slate-50">
+                <td class="px-3 py-2 font-bold text-gray-700 sticky left-0 bg-white"><i class="fa-solid ${ic} w-4 mr-1.5"></i>${lb}</td>
+                ${cols.map(c => `<td class="px-3 py-2 text-right font-bold whitespace-nowrap ${cl}">${fn(c.r)}</td>`).join('')}
+                <td class="px-3 py-2 text-right whitespace-nowrap bg-indigo-50/50 font-black ${cl}">${fn(avg)}</td>
+            </tr>`).join('')}</tbody>`;
         }
 
         // ===================== SAISIE MANUELLE (ÉVOLUTION) =====================
