@@ -2636,10 +2636,12 @@
         }
 
         // Années (exercice ou civile) de l'année du premier mois jusqu'à l'année en cours
+        let evolCommonFirst = null;
         function buildYearPeriods(firstYM, manualYears, lastYM) {
             const fyOf = ym => evolExpMode === 'fiscal' ? parseInt(ym.slice(0, 4), 10) - (parseInt(ym.slice(5), 10) < 4 ? 1 : 0) : parseInt(ym.slice(0, 4), 10);
-            const yEnd = fyOf(lastYM && lastYM > nowYM() ? lastYM : nowYM());
-            const y0 = Math.min(fyOf(firstYM), ...(manualYears || []).map(Number).filter(n => n > 1990 && n <= yEnd));
+            // Jamais d'année non commencée ; mêmes années sur tous les graphiques (début commun)
+            const yEnd = fyOf(nowYM());
+            const y0 = Math.min(fyOf(firstYM), ...(evolCommonFirst ? [fyOf(evolCommonFirst)] : []), ...(manualYears || []).map(Number).filter(n => n > 1990 && n <= yEnd));
             const out = [];
             for (let y = y0; y <= yEnd; y++) {
                 const months = getMonthsForPeriod(y, evolExpMode);
@@ -2658,6 +2660,18 @@
             const cur = nowYM();
             const keys = Object.keys(monthFinancials).filter(k => /^\d{4}-\d{2}$/.test(k) && k <= cur).sort();
             const r100 = v => fmtEur(Math.round(v / 100) * 100);
+            // Début commun à tous les graphiques : première donnée, toutes séries et saisies manuelles confondues
+            {
+                const firsts = [];
+                const fCa = keys.find(k => (parseFloat((monthFinancials[k] || {}).ca) || 0) > 0); if (fCa) firsts.push(fCa);
+                const fRem = keys.find(k => isRemSet(monthFinancials[k])); if (fRem) firsts.push(fRem);
+                const fH = Object.keys(evolHoursByMonth()).filter(m => m <= cur).sort()[0]; if (fH) firsts.push(fH);
+                const fE = detailedExpenses.map(e => getExpenseStartYM(e)).filter(Boolean).sort()[0]; if (fE) firsts.push(fE < cur ? fE : cur);
+                const fyStart = y => evolExpMode === 'fiscal' ? `${y}-04` : `${y}-01`;
+                const man = getEvolManualAll()[evolExpMode] || {};
+                Object.keys(man).filter(y => Object.keys(man[y] || {}).length).forEach(y => { const n = parseInt(y, 10); if (n > 1990) firsts.push(fyStart(n)); });
+                evolCommonFirst = firsts.sort()[0] || null;
+            }
 
             // --- CA facturé par année ---
             const caKeys = keys.filter(k => (parseFloat((monthFinancials[k] || {}).ca) || 0) > 0);
@@ -2853,12 +2867,13 @@
             const all = { length: sumT.k };
             const hasLoyer = cols.some(c => c.r.loyer > 0), hasAchats = cols.some(c => c.r.achats > 0);
             const eurM = v => v > 0 ? `${Math.round(v).toLocaleString('fr-FR')} €/m` : '<span class="text-gray-300">-</span>';
+            const eurM50 = v => v > 0 ? `${(Math.round(v / 50) * 50).toLocaleString('fr-FR')} €/m` : '<span class="text-gray-300">-</span>';
             const eurH = v => v > 0 ? `${Math.round(v).toLocaleString('fr-FR')} €/h` : '<span class="text-gray-300">-</span>';
             const rows = [
-                ['fa-sack-dollar text-emerald-600', 'Rémunération moy. / mois', r => eurM(r.rem), 'text-emerald-700'],
+                ['fa-sack-dollar text-emerald-600', 'Rémunération moy. / mois', r => eurM50(r.rem), 'text-emerald-700'],
                 ...(hasLoyer ? [['fa-house-chimney text-amber-600', 'Loyer perçu moy. / mois (revenu foncier)', r => eurM(r.loyer), 'text-amber-700']] : []),
                 ...(hasAchats ? [['fa-bag-shopping text-violet-600', 'Achats pro/perso moy. / mois (TTC)', r => eurM(r.achats), 'text-violet-700']] : []),
-                ...((hasLoyer || hasAchats) ? [['fa-hand-holding-dollar text-emerald-700', 'Rém. effective moy. / mois (rém. + loyer + achats)', r => eurM(r.eff), 'text-emerald-800 font-black']] : []),
+                ...((hasLoyer || hasAchats) ? [['fa-hand-holding-dollar text-emerald-700', 'Rém. effective moy. / mois (rém. + loyer + achats)', r => eurM50(r.eff), 'text-emerald-800 font-black']] : []),
                 ['fa-tag text-blue-600', 'CA / heure projet (PV)', r => eurH(r.caH), 'text-blue-600 font-black'],
                 ['fa-wallet text-emerald-600', 'Taux horaire effectif (Rém. effective / H. tot.)', r => eurH(r.tauxEff), 'text-emerald-700 font-black']
             ];
